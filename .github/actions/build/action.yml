@@ -35,6 +35,10 @@ inputs:
     description: 'Xcode version to select on macOS'
     required: false
     default: '27'
+  keep_going:
+    description: 'Whether to go on building after a failure, so that every failure shows'
+    required: false
+    default: 'false'
 
 runs:
   using: 'composite'
@@ -178,7 +182,7 @@ runs:
     - name: Build
       working-directory: ${{ github.workspace }}/Build
       shell: bash
-      run: cmake --build .
+      run: cmake --build . ${{ inputs.keep_going == 'true' && '-- -k 0' || '' }}
 
     - name: Install
       working-directory: ${{ github.workspace }}/Build

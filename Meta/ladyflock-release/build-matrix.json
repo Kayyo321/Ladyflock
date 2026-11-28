@@ -1,0 +1,68 @@
+[
+    {
+        "system": "macOS",
+        "os_name": "macOS",
+        "arch": "arm64",
+        "runner": "macos-26",
+        "container": null,
+        "preset": "Distribution",
+        "toolchain": "Clang",
+        "jobs": 3
+    },
+    {
+        "system": "Ubuntu 24.04",
+        "os_name": "Linux",
+        "arch": "x86_64",
+        "runner": "ubuntu-24.04",
+        "container": {
+            "image": "docker.io/library/ubuntu:24.04",
+            "options": "--ulimit core=1 -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup -v /usr/local/share/boost:/host-unused/boost -v /usr/share/swift:/host-unused/swift"
+        },
+        "preset": "Distribution",
+        "toolchain": "Clang",
+        "packages": "DEB",
+        "appimage": true,
+        "jobs": 4,
+        "every_pull_request": true
+    },
+    {
+        "system": "Ubuntu 24.04",
+        "os_name": "Linux",
+        "arch": "arm64",
+        "runner": "ubuntu-24.04-arm",
+        "container": {
+            "image": "docker.io/library/ubuntu:24.04",
+            "options": "--ulimit core=1 -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup -v /usr/local/share/boost:/host-unused/boost -v /usr/share/swift:/host-unused/swift"
+        },
+        "preset": "Distribution",
+        "toolchain": "Clang",
+        "packages": "DEB",
+        "appimage": true,
+        "jobs": 4
+    },
+    {
+        "system": "Fedora 44",
+        "os_name": "Linux",
+        "arch": "x86_64",
+        "runner": "ubuntu-24.04",
+        "container": {
+            "image": "docker.io/library/fedora:44",
+            "options": "--ulimit core=1 -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup -v /usr/local/share/boost:/host-unused/boost -v /usr/share/swift:/host-unused/swift"
+        },
+        "preset": "Distribution",
+        "toolchain": "Clang",
+        "packages": "RPM",
+        "jobs": 4
+    },
+    {
+        "system": "Windows",
+        "os_name": "Windows",
+        "arch": "x86_64",
+        "runner": "windows-2025",
+        "container": null,
+        "preset": "Release",
+        "toolchain": "ClangCL",
+        "windows": true,
+        "jobs": 4
+    }
+]
