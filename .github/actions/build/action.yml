@@ -187,7 +187,9 @@ runs:
     - name: Install
       working-directory: ${{ github.workspace }}/Build
       shell: bash
-      run: cmake --install . --strip --prefix "${{ github.workspace }}/Install"
+      # In a job container, github.workspace is the host's path, which the container doesn't have. GITHUB_WORKSPACE is
+      # the workspace as the step sees it.
+      run: cmake --install . --strip --prefix "${GITHUB_WORKSPACE}/Install"
 
     - name: Save the WebAssembly spec test suite
       if: ${{ github.ref == 'refs/heads/master' && inputs.use_caches == 'true' && inputs.os != 'Windows' && steps.wasm-spec-tests-cache.outputs.cache-hit != 'true' }}
