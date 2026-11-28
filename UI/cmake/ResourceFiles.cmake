@@ -78,6 +78,7 @@ set(ABOUT_DASHBOARD_RESOURCES
     grid-engine.js
     icons.js
     ladyflock-logo.png
+    hiddenflock-logo.png
     widget-chrome.js
     widget-picker.js
     widget-registry.js

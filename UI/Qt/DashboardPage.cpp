@@ -706,7 +706,7 @@ void DashboardPage::received_message(String const& name, JsonValue const& data)
 void DashboardPage::handle_init(i64 request_id)
 {
     auto& st = store();
-    auto layout = st.load_or_initialize_layout(m_scope_key, is_ephemeral_scope());
+    auto layout = st.load_or_initialize_layout(m_scope_key, is_ephemeral_scope(), m_context.is_private == WebView::IsPrivate::Yes);
 
     JsonObject ctx;
     ctx.set("documentGeneration"sv, m_context.document_generation);
@@ -891,7 +891,7 @@ void DashboardPage::handle_delete_all_data(i64 request_id)
         reply_error(request_id, "Couldn’t delete dashboard data."sv);
         return;
     }
-    auto fresh = st.load_or_initialize_layout(m_scope_key, is_ephemeral_scope());
+    auto fresh = st.load_or_initialize_layout(m_scope_key, is_ephemeral_scope(), m_context.is_private == WebView::IsPrivate::Yes);
     auto serialized = DashboardStore::serialize_layout_snapshot(fresh);
     JsonObject out;
     out.set("layout"sv, serialized);
@@ -1047,11 +1047,16 @@ void DashboardPage::handle_image_load(i64 request_id, JsonObject const& params)
 void DashboardPage::handle_image_built_in(i64 request_id, JsonObject const& params)
 {
     auto id = params.get_string("id"sv).value_or(String {});
-    if (id != "ladyflock-logo"sv) {
+    StringView uri;
+    if (id == "ladyflock-logo"sv)
+        uri = "resource://ladybird/about-pages/dashboard/ladyflock-logo.png"sv;
+    else if (id == "hiddenflock-logo"sv)
+        uri = "resource://ladybird/about-pages/dashboard/hiddenflock-logo.png"sv;
+    else {
         reply_error(request_id, "This built-in image is unavailable."sv);
         return;
     }
-    auto resource = Core::Resource::load_from_uri("resource://ladybird/about-pages/dashboard/ladyflock-logo.png"sv);
+    auto resource = Core::Resource::load_from_uri(uri);
     if (resource.is_error()) {
         reply_error(request_id, "Couldn’t load the built-in image."sv);
         return;

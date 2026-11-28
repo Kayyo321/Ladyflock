@@ -125,7 +125,7 @@ public:
     StorageStatus storage_status() const { return m_storage_status; }
     StringView storage_status_string() const;
 
-    LayoutSnapshot load_or_initialize_layout(String const& scope_key, bool is_ephemeral_starter);
+    LayoutSnapshot load_or_initialize_layout(String const& scope_key, bool is_ephemeral_starter, bool is_private_starter = false);
     CommitResult commit_layout(
         String const& scope_key,
         String const& op_id,
@@ -200,7 +200,7 @@ private:
     static NonnullOwnPtr<DashboardStore> create_memory_store(StorageStatus);
 
     LayoutSnapshot read_layout_snapshot(String const& scope_key);
-    LayoutSnapshot build_starter_layout(bool is_ephemeral_starter) const;
+    LayoutSnapshot build_starter_layout(bool is_ephemeral_starter, bool is_private_starter) const;
     void record_committed_op(String const& scope_key, String const& op_id, CommitResult const&);
 
     NonnullRefPtr<Database::Database> m_database;

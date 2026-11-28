@@ -312,12 +312,29 @@ ErrorOr<void> DashboardStore::validate_placements(StringView breakpoint, Vector<
     return {};
 }
 
-DashboardStore::LayoutSnapshot DashboardStore::build_starter_layout(bool is_ephemeral_starter) const
+DashboardStore::LayoutSnapshot DashboardStore::build_starter_layout(bool is_ephemeral_starter, bool is_private_starter) const
 {
     LayoutSnapshot snapshot;
     snapshot.layout_revision = 0;
     snapshot.initialized = false;
     snapshot.compact_mode = false;
+
+    if (is_private_starter) {
+        // A private window's board is the Hiddenflock logo alone, drawn as it is with no shader.
+        JsonObject logo_config;
+        logo_config.set("image"sv, "hiddenflock-logo"_string);
+        logo_config.set("resizeMode"sv, "resize"_string);
+        logo_config.set("shaderId"sv, "default"_string);
+        logo_config.set("shaderMode"sv, "blit"_string);
+        snapshot.widgets.append({ "starter-logo"_string, "image"_string, 1, move(logo_config) });
+
+        // The logo is three times as wide as it is tall; each size is centered on the first screen.
+        snapshot.placements.set("wide"_string, Vector<Placement> { { "starter-logo"_string, 12, -4, 24, 8 } });
+        snapshot.placements.set("medium"_string, Vector<Placement> { { "starter-logo"_string, 4, -4, 24, 8 } });
+        snapshot.placements.set("narrow"_string, Vector<Placement> { { "starter-logo"_string, 0, -3, 16, 6 } });
+        snapshot.placements.set("compact"_string, Vector<Placement> { { "starter-logo"_string, 0, -2, 8, 4 } });
+        return snapshot;
+    }
 
     JsonObject clock_config;
     clock_config.set("use24Hour"sv, false);
@@ -442,12 +459,12 @@ DashboardStore::LayoutSnapshot DashboardStore::read_layout_snapshot(String const
     return snapshot;
 }
 
-DashboardStore::LayoutSnapshot DashboardStore::load_or_initialize_layout(String const& scope_key, bool is_ephemeral_starter)
+DashboardStore::LayoutSnapshot DashboardStore::load_or_initialize_layout(String const& scope_key, bool is_ephemeral_starter, bool is_private_starter)
 {
     auto snapshot = read_layout_snapshot(scope_key);
     if (snapshot.initialized)
         return snapshot;
-    return build_starter_layout(is_ephemeral_starter);
+    return build_starter_layout(is_ephemeral_starter, is_private_starter);
 }
 
 void DashboardStore::record_committed_op(String const& scope_key, String const& op_id, CommitResult const& result)

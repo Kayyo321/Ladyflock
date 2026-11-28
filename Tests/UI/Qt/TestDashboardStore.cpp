@@ -178,6 +178,20 @@ TEST_CASE(dashboard_store_migrates_saved_rows_relative_to_the_viewport_center)
     }
 }
 
+TEST_CASE(dashboard_store_private_starter_is_the_logo_alone)
+{
+    auto store = DashboardStore::create_ephemeral();
+    auto starter = store->load_or_initialize_layout("private:1"_string, true, true);
+    EXPECT_EQ(starter.widgets.size(), 1uz);
+    EXPECT_EQ(starter.widgets[0].widget_type, "image"_string);
+    EXPECT_EQ(starter.widgets[0].config.get_string("image"sv).value_or({}), "hiddenflock-logo"_string);
+    EXPECT_EQ(starter.widgets[0].config.get_string("shaderId"sv).value_or({}), "default"_string);
+    for (auto const& name : { "wide"sv, "medium"sv, "narrow"sv, "compact"sv }) {
+        auto const placements = starter.placements.get(String::from_utf8_without_validation(name.bytes())).value();
+        EXPECT_EQ(placements.size(), 1uz);
+    }
+}
+
 TEST_CASE(dashboard_store_ephemeral_starter_and_conflict_validation)
 {
     auto store = DashboardStore::create_ephemeral();

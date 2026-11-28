@@ -82,6 +82,8 @@ function shaderHelp() {
 
 // The image a tile can show without one being imported. It ships with the browser.
 const LOGO = "ladyflock-logo";
+// Private windows show this one instead, with no shader.
+const PRIVATE_LOGO = "hiddenflock-logo";
 
 export function mount(root, api) {
     const { instanceId } = api;
@@ -111,7 +113,7 @@ export function mount(root, api) {
     let shaderError = "";
     let previewDensity = null;
     let replacingImage = false;
-    const builtInImage = () => (config.image === LOGO ? LOGO : null);
+    const builtInImage = () => (config.image === LOGO || config.image === PRIVATE_LOGO ? config.image : null);
     const outputMode = () => (config.shaderMode === "ascii" && shaderAllowsAscii(config.shaderId) ? "ascii" : "blit");
     const renderer = createImageShaderRenderer(image, canvas, reportShaderError);
 
@@ -159,7 +161,7 @@ export function mount(root, api) {
     }
 
     function showImage(dataUrl) {
-        image.alt = builtInImage() ? "Ladyflock" : "Dashboard image";
+        image.alt = config.image === PRIVATE_LOGO ? "Hiddenflock" : builtInImage() ? "Ladyflock" : "Dashboard image";
         image.toggleAttribute("data-logo", !!builtInImage());
         canvas.setAttribute("aria-label", image.alt);
         if (dataUrl && dataUrl !== image.getAttribute("src"))
