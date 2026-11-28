@@ -7,6 +7,10 @@ set(package Ladybird)
 if (APPLE)
     set(ladybird_executable_install_dir bundle/Ladyflock.app/Contents/MacOS)
     set(ladybird_helper_install_dir ${ladybird_executable_install_dir})
+elseif (WIN32)
+    # On Windows, the browser looks for its helper processes next to its own executable.
+    set(ladybird_executable_install_dir ${CMAKE_INSTALL_BINDIR})
+    set(ladybird_helper_install_dir ${CMAKE_INSTALL_BINDIR})
 else()
     set(ladybird_executable_install_dir ${CMAKE_INSTALL_BINDIR})
     set(ladybird_helper_install_dir ${CMAKE_INSTALL_LIBEXECDIR})
@@ -217,6 +221,47 @@ if (vcpkg_runtime_dependencies)
 
     ladybird_install_vcpkg_libraries(ladybird_vcpkg_libraries
         DESTINATION ${vcpkg_library_install_dir} COMPONENT ladybird_Runtime)
+endif()
+
+# On Windows, the DLLs that vcpkg built live in its bin directory, and Qt loads its platform, style and image format
+# plugins from the plugins directory that qt.conf names next to the executable.
+if (WIN32 AND NOT "${VCPKG_INSTALLED_DIR}" STREQUAL "")
+    set(vcpkg_bin_dir "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
+    if (NOT CMAKE_BUILD_TYPE MATCHES "Release|RelWithDebInfo")
+        set(vcpkg_bin_dir "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin")
+    endif()
+    install(DIRECTORY "${vcpkg_bin_dir}/"
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        COMPONENT ladybird_Runtime
+        FILES_MATCHING PATTERN "*.dll"
+    )
+
+    set(windows_qt_plugins
+        platforms/QWindowsIntegrationPlugin
+        imageformats/QGifPlugin
+        imageformats/QICOPlugin
+        imageformats/QJpegPlugin
+    )
+    foreach (optional_plugin IN ITEMS styles/QModernWindowsStylePlugin styles/QWindowsVistaStylePlugin
+            imageformats/QSvgPlugin iconengines/QSvgIconPlugin)
+        cmake_path(GET optional_plugin FILENAME plugin_target)
+        if (TARGET Qt6::${plugin_target})
+            list(APPEND windows_qt_plugins ${optional_plugin})
+        endif()
+    endforeach()
+    foreach (plugin IN LISTS windows_qt_plugins)
+        cmake_path(GET plugin PARENT_PATH plugin_type)
+        cmake_path(GET plugin FILENAME plugin_target)
+        if (NOT TARGET Qt6::${plugin_target})
+            message(FATAL_ERROR "Ladyflock needs the Qt plugin ${plugin_target}, which Qt was built without.")
+        endif()
+        install(IMPORTED_RUNTIME_ARTIFACTS Qt6::${plugin_target}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}/plugins/${plugin_type} COMPONENT ladybird_Runtime
+            LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}/plugins/${plugin_type} COMPONENT ladybird_Runtime
+        )
+    endforeach()
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/qt.conf" "[Paths]\nPrefix = .\nPlugins = plugins\n")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/qt.conf" DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ladybird_Runtime)
 endif()
 
 if (LADYBIRD_GENERATE_SYMBOL_FILES)
