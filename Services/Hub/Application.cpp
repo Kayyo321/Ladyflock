@@ -270,11 +270,13 @@ void Application::display_update_check_result(WebView::UpdateCheckResult const& 
 
     Optional<String> version;
     auto install_method = WebView::InstallMethod::Source;
+    auto installed_by_system_updater = false;
     if (result.update.has_value()) {
         version = result.update->version;
         install_method = result.update->install_method;
+        installed_by_system_updater = result.update->installed_by_system_updater;
     }
-    ui->async_app_display_update_check_result(result.kind, move(version), install_method, trigger);
+    ui->async_app_display_update_check_result(result.kind, move(version), install_method, installed_by_system_updater, trigger);
 }
 #endif
 

@@ -2733,7 +2733,7 @@ void Application::show_openssl_mismatch_card(BrowserWindow& window)
 }
 
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-void Application::display_update_check_result(WebView::UpdateCheckResult::Kind kind, Optional<String> const& version, WebView::InstallMethod install_method, WebView::UpdateCheckTrigger trigger)
+void Application::display_update_check_result(WebView::UpdateCheckResult::Kind kind, Optional<String> const& version, [[maybe_unused]] WebView::InstallMethod install_method, bool installed_by_system_updater, WebView::UpdateCheckTrigger trigger)
 {
     static constexpr auto current_version = BROWSER_VERSION ""sv;
 
@@ -2777,7 +2777,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
                     } });
 
     auto text = qformatted("You have Ladyflock {}.", current_version);
-    if (first_is_one_of(install_method, WebView::InstallMethod::DEB, WebView::InstallMethod::RPM, WebView::InstallMethod::Flatpak)) {
+    if (installed_by_system_updater) {
         text = qformatted("You have Ladyflock {}. Update it with your system's software updater.", current_version);
         buttons.append({ "Remind me later", PageCard::ButtonRole::Primary, {} });
 #    if defined(LADYBIRD_HAS_SPARKLE)

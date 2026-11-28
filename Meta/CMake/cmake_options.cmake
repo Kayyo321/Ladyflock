@@ -61,6 +61,7 @@ unset(LADYFLOCK_APPLICATION_ID CACHE)
 set(LADYFLOCK_APPLICATION_ID "io.github.kayyo321.Ladyflock")
 set(LADYFLOCK_UPDATE_FEED_URL "" CACHE STRING "URL of the Ladyflock releases.json update feed")
 set(LADYFLOCK_RELEASE_NOTES_BASE_URL "https://github.com/Kayyo321/Ladyflock/releases/tag" CACHE STRING "Base URL for Ladyflock release notes pages")
+set(LADYFLOCK_RELEASE_TAG_PREFIX "v" CACHE STRING "What the Git tag of a Ladyflock release puts before its version, such as the v of v0.1.0")
 set(LADYFLOCK_REPORTS_ENDPOINT "" CACHE STRING "Optional Ladyflock crash and web compatibility report collector endpoint")
 
 set(LADYFLOCK_RELEASE_VERSION "${LADYFLOCK_VERSION}")

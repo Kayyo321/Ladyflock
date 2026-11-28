@@ -319,7 +319,7 @@ private:
     void display_openssl_mismatch(String const& curl_openssl_version, String const& linked_openssl_version);
     void show_openssl_mismatch_card(BrowserWindow&);
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    void display_update_check_result(WebView::UpdateCheckResult::Kind, Optional<String> const& version, WebView::InstallMethod, WebView::UpdateCheckTrigger);
+    void display_update_check_result(WebView::UpdateCheckResult::Kind, Optional<String> const& version, WebView::InstallMethod, bool installed_by_system_updater, WebView::UpdateCheckTrigger);
 #endif
     void open_file(String const& path) const;
 
