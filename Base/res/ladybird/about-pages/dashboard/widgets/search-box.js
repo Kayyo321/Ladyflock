@@ -7,20 +7,23 @@
  * No suggestions and no autofocus.
  */
 
-import { icon } from "../icons.js";
+import { hasSearchEngineIcon, icon, searchEngineIcon, siteIcon } from "../icons.js";
 
 export function mount(root, api) {
     let tier = api.tier;
     let engineState = { defaultEngine: null, engines: [] };
     let selectedEngine = "";
+    let userOverrodeEngine = false;
+    let renderedIconKey = null;
 
     root.classList.add("search");
 
     const row = document.createElement("div");
     row.className = "search-pill";
 
-    const lens = icon("search", 16);
-    lens.classList.add("search-lens");
+    const leading = document.createElement("span");
+    leading.className = "search-leading";
+    leading.setAttribute("aria-hidden", "true");
 
     const input = document.createElement("input");
     input.type = "search";
@@ -29,6 +32,8 @@ export function mount(root, api) {
     input.placeholder = "Search the web…";
     input.setAttribute("aria-label", "Web search");
 
+    leading.addEventListener("click", () => input.focus());
+
     const submitBtn = document.createElement("button");
     submitBtn.type = "button";
     submitBtn.className = "search-go hidden";
@@ -36,7 +41,7 @@ export function mount(root, api) {
     submitBtn.title = "Search";
     submitBtn.append(icon("arrow-right", 14));
 
-    row.append(lens, input, submitBtn);
+    row.append(leading, input, submitBtn);
 
     const engineBar = document.createElement("div");
     engineBar.className = "dash-row-between search-engines";
@@ -67,6 +72,44 @@ export function mount(root, api) {
 
     input.addEventListener("input", () => submitBtn.classList.toggle("hidden", input.value.trim() === ""));
 
+    function renderLeadingIcon(activeName, activeEngine) {
+        if (!activeName) {
+            if (renderedIconKey === "search")
+                return;
+            renderedIconKey = "search";
+            leading.dataset.engine = "";
+            leading.dataset.iconKind = "search";
+            const lens = icon("search", 16);
+            lens.classList.add("search-lens");
+            leading.replaceChildren(lens);
+            return;
+        }
+
+        if (!activeEngine?.custom && hasSearchEngineIcon(activeName)) {
+            const key = `builtin:${activeName}`;
+            if (renderedIconKey === key)
+                return;
+            renderedIconKey = key;
+            leading.dataset.engine = activeName;
+            leading.dataset.iconKind = "builtin";
+            leading.replaceChildren(searchEngineIcon(activeName, 20));
+            return;
+        }
+
+        const engineUrl = activeEngine?.url || "";
+        const key = `custom:${activeName}:${engineUrl}`;
+        if (renderedIconKey === key)
+            return;
+        renderedIconKey = key;
+        leading.dataset.engine = activeName;
+        leading.dataset.iconKind = "custom";
+        leading.replaceChildren(siteIcon({
+            className: "search-engine-badge",
+            url: engineUrl,
+            label: activeName,
+        }));
+    }
+
     function render() {
         const hasEngine = Boolean(engineState.defaultEngine || engineState.engines.length > 0);
         row.classList.toggle("hidden", !hasEngine);
@@ -75,21 +118,32 @@ export function mount(root, api) {
 
         // The field names the engine it will use. Nothing else on the tile repeats it.
         const activeName = selectedEngine || engineState.defaultEngine || "";
+        const activeEngine = activeName ? engineState.engines.find(e => e.name === activeName) || null : null;
         input.placeholder = activeName ? `Search with ${activeName}…` : "Search the web…";
+        renderLeadingIcon(activeName, activeEngine);
 
         engineSelect.replaceChildren();
+        if (!engineState.defaultEngine) {
+            const noneOpt = document.createElement("option");
+            noneOpt.value = "";
+            noneOpt.textContent = "Search engine…";
+            engineSelect.append(noneOpt);
+        }
         for (const e of engineState.engines) {
             const opt = document.createElement("option");
             opt.value = e.name;
             opt.textContent = e.name;
             engineSelect.append(opt);
         }
-        if (activeName)
-            engineSelect.value = activeName;
+        engineSelect.value = activeName;
     }
+
+    // Show the magnifying glass immediately while engine settings load.
+    renderLeadingIcon("", null);
 
     engineSelect.addEventListener("change", () => {
         selectedEngine = engineSelect.value;
+        userOverrodeEngine = Boolean(selectedEngine && selectedEngine !== (engineState.defaultEngine || ""));
         render();
     });
 
@@ -115,19 +169,32 @@ export function mount(root, api) {
         }
     });
 
-    api.request("search.engines", {})
-        .then(res => {
-            engineState = res;
+    async function loadEngines() {
+        const res = await api.request("search.engines", {});
+        engineState = res;
+        const overrideStillPresent = userOverrodeEngine
+            && Boolean(selectedEngine)
+            && res.engines.some(e => e.name === selectedEngine);
+        if (!overrideStillPresent) {
+            userOverrodeEngine = false;
             selectedEngine = res.defaultEngine || "";
-            render();
-        })
-        .catch(err => api.reportError(err.message));
+        }
+        render();
+    }
+
+    const offEngines = api.onEvent("searchEnginesChanged", () => {
+        loadEngines().catch(() => {});
+    });
+
+    loadEngines().catch(err => api.reportError(err.message));
 
     return {
         onUpdate(next) {
             tier = next.tier;
             render();
         },
-        unmount() {},
+        unmount() {
+            offEngines();
+        },
     };
 }
