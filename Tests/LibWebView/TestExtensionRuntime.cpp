@@ -452,7 +452,8 @@ TEST_CASE(mv2_event_page_wakeup_idle_teardown_and_mv3_activetab_scripting)
     view->load_from_browser_ui(url_127);
     Core::EventLoop::current().spin_until([&] { return loads >= 2; });
 
-    EXPECT(!mgr.is_background_running(mv2_ext.extension_id));
+    // The tab's events wake every event page too, so let it go idle again before the click.
+    Core::EventLoop::current().spin_until([&] { return !mgr.is_background_running(mv2_ext.extension_id); });
     EXPECT_EQ(mgr.invoke_action_for_tab(mv2_ext.extension_id, view->view_id(), 1), WebView::Extensions::ExtensionActionController::InvokeOutcome::DispatchedOnClicked);
     Core::EventLoop::current().spin_until([&] {
         return mgr.storage().get(mv2_ext.extension_id, JsonValue {}).get_string("note"sv) == Optional<String> { "saved-by-event-page"_string };
