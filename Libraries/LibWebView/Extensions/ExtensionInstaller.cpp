@@ -403,7 +403,11 @@ ErrorOr<CommitResult> ExtensionInstaller::commit_staged(
     TRY(Core::Directory::create(installed_root(), Core::Directory::CreateDirectories::Yes));
     if (FileSystem::exists(dest_dir))
         return Error::from_string_literal("Extension install directory already exists");
+#if defined(AK_OS_WINDOWS)
+    TRY(FileSystem::rename_without_replacing(dest_dir, staged.staged_directory));
+#else
     TRY(Core::System::rename(staged.staged_directory, dest_dir));
+#endif
     moved_to_destination = true;
 
     if (m_fail_next_commit_for_testing) {
@@ -465,7 +469,14 @@ ErrorOr<Web::Extensions::ExtensionManifest> ExtensionInstaller::validate_install
         Core::DirIterator iterator(directories.take_last(), Core::DirIterator::SkipDots);
         while (iterator.has_next()) {
             auto path = iterator.next_full_path();
+#if defined(AK_OS_WINDOWS)
+            // Windows describes a link as the file or directory that it names, so a link is ruled out first.
+            if (FileSystem::is_link(path))
+                return Error::from_string_literal("Installed package contains an unexpected file");
+            auto metadata = TRY(Core::File::stat(path));
+#else
             auto metadata = TRY(Core::System::lstat(path));
+#endif
             if (S_ISDIR(metadata.st_mode)) {
                 if (++directory_count > Web::Extensions::ZipReader::max_entries)
                     return Error::from_string_literal("Installed package contains too many directories");

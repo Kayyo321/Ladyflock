@@ -140,9 +140,13 @@ ErrorOr<void> IdentityPurgeJournal::write() const
             return Error::from_errno(errno);
 #endif
     }
+#if defined(AK_OS_WINDOWS)
+    TRY(FileSystem::move_file(m_path, temporary_path));
+#else
     TRY(Core::System::rename(temporary_path, m_path));
+#endif
 
-    // FIXME: Windows has no directory fsync, and this has not been built there.
+    // FIXME: Windows has no directory fsync.
 #if !defined(AK_OS_WINDOWS)
     auto directory_fd = TRY(Core::System::open(directory.string(), O_RDONLY | O_DIRECTORY));
     ::fsync(directory_fd);

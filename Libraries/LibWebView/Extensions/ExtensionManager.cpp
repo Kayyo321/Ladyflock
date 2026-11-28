@@ -803,7 +803,11 @@ ErrorOr<void> ExtensionManager::save_registry(InstalledExtension const* replacem
     auto file = TRY(Core::File::open(tmp_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
     TRY(file->write_until_depleted(serialized.bytes()));
     file->close();
+#if defined(AK_OS_WINDOWS)
+    TRY(FileSystem::move_file(registry_path, tmp_path));
+#else
     TRY(Core::System::rename(tmp_path, registry_path));
+#endif
     return {};
 }
 

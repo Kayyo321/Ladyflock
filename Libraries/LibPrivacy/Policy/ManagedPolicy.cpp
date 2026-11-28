@@ -20,6 +20,10 @@ namespace Privacy {
 static constexpr i64 MANAGED_POLICY_VERSION = 1;
 #if !defined(AK_OS_WINDOWS)
 static constexpr size_t MAX_MANAGED_POLICY_SIZE = 64 * KiB;
+static constexpr mode_t WRITABLE_BY_OTHER_ACCOUNTS = S_IWGRP | S_IWOTH;
+#else
+// The CRT has no group or other permission bits, so these are POSIX's own values.
+static constexpr mode_t WRITABLE_BY_OTHER_ACCOUNTS = 0022;
 #endif
 
 StringView managed_policy_status_to_string(ManagedPolicyStatus status)
@@ -58,9 +62,9 @@ ErrorOr<void> validate_managed_policy_metadata(ManagedPolicyFileMetadata const& 
         return Error::from_string_literal("The policy file is not owned by the administrator");
     if (directory.owner != required_owner)
         return Error::from_string_literal("The policy's directory is not owned by the administrator");
-    if ((file.mode & (S_IWGRP | S_IWOTH)) != 0)
+    if ((file.mode & WRITABLE_BY_OTHER_ACCOUNTS) != 0)
         return Error::from_string_literal("The policy file is writable by other accounts");
-    if ((directory.mode & (S_IWGRP | S_IWOTH)) != 0)
+    if ((directory.mode & WRITABLE_BY_OTHER_ACCOUNTS) != 0)
         return Error::from_string_literal("The policy's directory is writable by other accounts");
     return {};
 }
@@ -157,7 +161,7 @@ ManagedPolicyLoadResult load_managed_policy(ByteString const& path, uid_t requir
 #if defined(AK_OS_WINDOWS)
     // There is no protected location or ownership check on Windows yet, so a policy found there can't be trusted.
     (void)required_owner;
-    if (Core::System::stat(path).is_error())
+    if (Core::File::stat(path).is_error())
         return {};
     return rejected("Managed policies are not supported on this platform");
 #else
