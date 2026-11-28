@@ -139,6 +139,151 @@ export function hasIcon(name) {
     return Object.hasOwn(GLYPHS, name);
 }
 
+// Brand marks for the built-in search engines, drawn on a 24 px grid with flat shapes so
+// they stay crisp at every scale and need no network fetches or external assets.
+const SEARCH_ENGINE_ICONS = {
+    Bing: [
+        { d: "M5.5 2L9.7 4.3v13.1L5.5 19.8V2z", fill: "#0078D4" },
+        { d: "M11.8 9.4l2.1 4.8 5.1 2.4v-4.3l-7.2-2.9z", fill: "#38BDF8" },
+        { d: "M5.5 19.8L9.7 22l9.3-5.4v-4.3l-9.3 5.1-4.2 2.4z", fill: "#0EA5E9" },
+    ],
+    Brave: [
+        {
+            d: "M12 1.5l2.5 1.4 3.6-.3 1.8 2.9-.8 1.5 1.4 2.4-1.6 6.2c-.5 2-1.8 3.6-3.7 4.7L12 22.3l-3.2-2c-1.9-1.1-3.2-2.7-3.7-4.7L3.5 9.4 4.9 7l-.8-1.5 1.8-2.9 3.6.3L12 1.5z",
+            fill: "#FB542B",
+        },
+        {
+            d: "M12 5.3l4.6 2.1 1.2 2.4-1.8 1.2 1 3.7-2.6 2.9-2.4 1.3-2.4-1.3-2.6-2.9 1-3.7-1.8-1.2 1.2-2.4L12 5.3z",
+            fill: "#FFFFFF",
+        },
+        { d: "M8.2 9.8l3.1 1.1-.6 1.5-2.6-.7.1-1.9z", fill: "#FB542B" },
+        { d: "M15.8 9.8l-3.1 1.1.6 1.5 2.6-.7-.1-1.9z", fill: "#FB542B" },
+        { d: "M12 12.6l1.7 1.4-1.7 2.1-1.7-2.1 1.7-1.4z", fill: "#FB542B" },
+    ],
+    DuckDuckGo: [
+        { c: [12, 12, 11], fill: "#DE5833" },
+        {
+            d: "M7.5 21.8c.2-3.4.3-6.6.1-8.8-.2-2.6 1.5-5.6 4.7-5.6 2.9 0 4.6 1.9 4.8 4.4.1 1.4-.4 3.2-1.2 4.3-.4.6-.5 1.8-.3 5.7a11 11 0 0 1-8.1 0z",
+            fill: "#FFFFFF",
+        },
+        { d: "M10.4 7.7c.3-1.4 1.3-2.5 2.7-2.7-.5.8-.6 1.5-.3 2.1.7-.6 1.5-.9 2.3-.8-.8.7-1.2 1.3-1.3 1.9z", fill: "#FFFFFF" },
+        { d: "M14.4 11.7c2.1-.4 4.5-.2 5.4.5.7.5.5 1.6-.4 2-1.5.7-3.8.9-5.3.4-.7-.2-.8-2.6.3-2.9z", fill: "#FCD209" },
+        { c: [11.3, 10.7, 1.05], fill: "#2E3A59" },
+        { c: [14.1, 10.6, 0.95], fill: "#2E3A59" },
+        { d: "M8.8 17.5l3.1 1.5-3.1 1.5v-3zm6.4 0v3l-3.1-1.5 3.1-1.5z", fill: "#65BC46" },
+        { c: [11.9, 19, 0.9], fill: "#4E9A34" },
+    ],
+    Ecosia: [
+        { c: [12, 12, 11], fill: "#36ACB8" },
+        { c: [8.4, 8.2, 2.3], fill: "#FDE047" },
+        { d: "M2.1 16.8c2.9-2.2 6.6-2.9 10.6-2.2 3.5.6 6.6 1.9 9.2 3.6A11 11 0 0 1 2.1 16.8z", fill: "#55B848" },
+        { d: "M5.4 20.8c3.6-2.1 8.4-2.5 13.7-.7A11 11 0 0 1 5.4 20.8z", fill: "#007D5C" },
+        {
+            d: "M15.2 6.2c-2.2 0-3.8 1.6-3.8 3.7 0 1.9 1.3 3.4 3.1 3.7v3.4h1.4v-3.4c1.8-.3 3.1-1.8 3.1-3.7 0-2.1-1.6-3.7-3.8-3.7z",
+            fill: "#00664B",
+        },
+        { c: [14.3, 9.2, 1.5], fill: "#6EE7B7" },
+    ],
+    Google: [
+        {
+            d: "M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z",
+            fill: "#4285F4",
+        },
+        {
+            d: "M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z",
+            fill: "#34A853",
+        },
+        {
+            d: "M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z",
+            fill: "#FBBC05",
+        },
+        {
+            d: "M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z",
+            fill: "#EA4335",
+        },
+    ],
+    Kagi: [
+        { c: [12, 12, 11], fill: "#FFB319" },
+        { d: "M7.2 6.6h2.6v4.8l4.2-4.8h3.1l-4.5 5 4.8 5.8h-3.2l-4.4-5.4v5.4H7.2V6.6z", fill: "#1C2150" },
+        { c: [17.7, 7.6, 1.35], fill: "#4B6BFD" },
+    ],
+    Mojeek: [
+        { c: [12, 12, 11], fill: "#42A843" },
+        { d: "M6 16.5V8.3h2.2l3.8 4.8 3.8-4.8H18v8.2h-2.3v-4.6l-3.7 4.4-3.7-4.4v4.6H6z", fill: "#FFFFFF" },
+    ],
+    Qwant: [
+        { d: "M12 2.5A9.5 9.5 0 0 0 2.5 12h4A5.5 5.5 0 0 1 12 6.5v-4z", fill: "#5C97FF" },
+        { d: "M12 2.5v4A5.5 5.5 0 0 1 17.5 12h4A9.5 9.5 0 0 0 12 2.5z", fill: "#F2545B" },
+        { d: "M2.5 12A9.5 9.5 0 0 0 12 21.5v-4A5.5 5.5 0 0 1 6.5 12h-4z", fill: "#48B868" },
+        { d: "M17.5 12A5.5 5.5 0 0 1 12 17.5v4a9.5 9.5 0 0 0 9.5-9.5h-4z", fill: "#F9C823" },
+        { d: "M15.4 13.8l6.1 6.1-2.2 2.2-6.1-6.1 2.2-2.2z", fill: "#4285F4" },
+    ],
+    Startpage: [
+        {
+            d: "M11 3a8 8 0 1 0 5.1 14.1l3.6 3.6a1.6 1.6 0 0 0 2.3-2.3l-3.6-3.6A8 8 0 0 0 11 3zm0 3.2a4.8 4.8 0 1 1 0 9.6 4.8 4.8 0 0 1 0-9.6z",
+            fill: "#6573FF",
+        },
+        { d: "M11 3a8 8 0 0 1 7.6 5.5l-3.1 1A4.8 4.8 0 0 0 11 6.2V3z", fill: "#FF5A5F" },
+        { c: [11, 11, 2.2], fill: "#FF5A5F" },
+    ],
+    Yahoo: [
+        { r: [1.5, 1.5, 21, 21, 5.5], fill: "#6E00FF" },
+        { d: "M5.3 8.2h2.8l2 4.9 2-4.9h2.7l-4.2 9.4H8l1.2-2.6-3.9-6.8z", fill: "#FFFFFF" },
+        { d: "M16.5 6.8h2.6l-1.3 5.5h-2.1l.8-5.5z", fill: "#FFFFFF" },
+        { c: [16.5, 14.3, 1.35], fill: "#FFFFFF" },
+    ],
+    Yandex: [
+        { c: [12, 12, 11], fill: "#FC3F1D" },
+        { d: "M10.7 13.5L6.8 6.5h2.7l2.5 4.8 2.5-4.8h2.7l-3.9 7V18h-2.6v-4.5z", fill: "#FFFFFF" },
+    ],
+};
+
+export function hasSearchEngineIcon(name) {
+    return typeof name === "string" && Object.hasOwn(SEARCH_ENGINE_ICONS, name);
+}
+
+/**
+ * Returns an inline SVG brand icon for a built-in search engine, or null if unknown.
+ */
+export function searchEngineIcon(name, size = 18) {
+    const shapes = SEARCH_ENGINE_ICONS[name];
+    if (!shapes)
+        return null;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    svg.classList.add("dash-icon", "search-engine-svg");
+
+    for (const shape of shapes) {
+        let el;
+        if (shape.c) {
+            el = document.createElementNS(SVG_NS, "circle");
+            el.setAttribute("cx", String(shape.c[0]));
+            el.setAttribute("cy", String(shape.c[1]));
+            el.setAttribute("r", String(shape.c[2]));
+        } else if (shape.r) {
+            el = document.createElementNS(SVG_NS, "rect");
+            el.setAttribute("x", String(shape.r[0]));
+            el.setAttribute("y", String(shape.r[1]));
+            el.setAttribute("width", String(shape.r[2]));
+            el.setAttribute("height", String(shape.r[3]));
+            if (shape.r[4])
+                el.setAttribute("rx", String(shape.r[4]));
+        } else {
+            el = document.createElementNS(SVG_NS, "path");
+            el.setAttribute("d", shape.d);
+        }
+        if (shape.fill)
+            el.setAttribute("fill", shape.fill);
+        svg.append(el);
+    }
+    return svg;
+}
+
 /**
  * A progress ring. `fraction` is 0..1. Returns { el, set(fraction) }.
  * The track uses the muted control color and the arc uses `currentColor`.
