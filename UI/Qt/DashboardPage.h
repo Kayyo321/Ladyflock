@@ -14,6 +14,7 @@
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <Hub/HubClientEndpoint.h>
+#include <LibWebView/Settings.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/DashboardStore.h>
 #include <UI/Qt/RemoteDownloads.h>
@@ -28,7 +29,8 @@ class DashboardPage final
     : public WebUIPage
     , public Weakable<DashboardPage>
     , public BookmarkStoreObserver
-    , public RemoteDownloadsObserver {
+    , public RemoteDownloadsObserver
+    , public WebView::SettingsObserver {
 public:
     explicit DashboardPage(Hub::WebUIPageContext const&);
     virtual ~DashboardPage() override;
@@ -52,6 +54,9 @@ private:
     virtual void download_added(RemoteDownloads::Download const&) override;
     virtual void download_updated(RemoteDownloads::Download const&) override;
     virtual void download_removed(u64, WebView::IsPrivate) override;
+
+    // ^WebView::SettingsObserver
+    virtual void search_engine_settings_changed() override;
 
     DashboardStore& store();
     bool is_persistent_default_scope() const;

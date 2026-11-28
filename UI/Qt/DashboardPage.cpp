@@ -389,6 +389,7 @@ Optional<JsonObject> parse_open_meteo_json(ByteString const& raw_json)
 DashboardPage::DashboardPage(Hub::WebUIPageContext const& context)
     : WebUIPage(context.web_ui_id)
     , BookmarkStoreObserver(Application::bookmark_store())
+    , WebView::SettingsObserver(Application::settings())
     , m_context(context)
     , m_scope_key(compute_scope_key(context))
     , m_handle_nonce(coordinator().next_nonce++)
@@ -559,6 +560,11 @@ void DashboardPage::download_removed(u64, WebView::IsPrivate is_private)
 {
     if (is_private == m_context.is_private)
         push_event("downloadsChanged"sv, JsonObject {});
+}
+
+void DashboardPage::search_engine_settings_changed()
+{
+    push_event("searchEnginesChanged"sv, JsonObject {});
 }
 
 void DashboardPage::cancel_in_flight_requests()
@@ -1343,16 +1349,30 @@ void DashboardPage::handle_top_sites_load(i64 request_id)
 void DashboardPage::handle_search_engines(i64 request_id)
 {
     auto const& settings = Application::settings();
+    auto engine_origin_url = [](String const& query_url) -> Optional<String> {
+        auto parsed = URL::Parser::basic_parse(query_url);
+        if (!parsed.has_value() || !is_safe_http_url(*parsed))
+            return {};
+        auto origin = parsed->origin().serialize();
+        if (origin == "null"sv)
+            return {};
+        return MUST(String::formatted("{}/", origin));
+    };
+
     JsonArray engines;
     for (auto const& e : WebView::builtin_search_engines()) {
         JsonObject o;
         o.set("name"sv, e.name);
+        if (auto url = engine_origin_url(e.query_url); url.has_value())
+            o.set("url"sv, move(*url));
         engines.must_append(move(o));
     }
     for (auto const& e : settings.custom_search_engines()) {
         JsonObject o;
         o.set("name"sv, e.name);
         o.set("custom"sv, true);
+        if (auto url = engine_origin_url(e.query_url); url.has_value())
+            o.set("url"sv, move(*url));
         engines.must_append(move(o));
     }
     JsonObject out;
