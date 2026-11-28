@@ -356,7 +356,6 @@ static bool release_installs_on(JsonObject const& release, SystemDescription con
 {
     auto architecture = architecture_name(system.install_method, system.architecture);
     auto downloads = release.get_array("downloads"sv);
-    auto repositories = release.get_object("repositories"sv);
 
     auto has_download = [&](auto matches) {
         return downloads.has_value() && any_of(downloads->values(), [&](JsonValue const& value) {
