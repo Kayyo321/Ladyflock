@@ -192,7 +192,10 @@ def test_headless_fallback_and_settings(webdriver_binary):
             print("PASS: Headless Settings omission and about:dashboard fallback verified")
         finally:
             if session:
-                webdriver.request(port, "DELETE", f"/session/{session}")
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
             process.terminate()
             try:
                 process.wait(timeout=5)
@@ -798,7 +801,10 @@ def test_graphical_dashboard_end_to_end(webdriver_binary):
             )
         finally:
             if session:
-                webdriver.request(port, "DELETE", f"/session/{session}")
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
             process.terminate()
             try:
                 process.wait(timeout=5)
@@ -1196,7 +1202,206 @@ def test_graphical_image_widget(webdriver_binary):
             )
         finally:
             if session:
-                webdriver.request(port, "DELETE", f"/session/{session}")
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def test_graphical_search_box_engine_icon(webdriver_binary):
+    """The search bar widget shows the selected search engine icon (or magnifying glass when none is selected), updating live with Settings and the expanded engine picker."""
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "config"
+        config.mkdir()
+        (config / "Settings.json").write_text(
+            json.dumps(
+                {
+                    "searchEngine": {
+                        "engine": None,
+                        "suggestions": False,
+                        "custom": [{"name": "Wiki Custom", "url": "https://example.com/search?q=%s"}],
+                    },
+                }
+            )
+        )
+        env = os.environ.copy()
+        if os.uname().sysname != "Darwin":
+            env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        process, port = webdriver.launch_webdriver(webdriver_binary, "--profile-path", directory, env=env)
+        session = None
+        try:
+            status, payload, raw = webdriver.request(
+                port, "POST", "/session", {"capabilities": {"alwaysMatch": {"ladybird:headless": False}}}
+            )
+            assert status == 200, raw
+            session = payload["value"]["sessionId"]
+            command(port, session, "window/rect", {"width": 1240, "height": 864})
+
+            def leading_state():
+                return command(
+                    port,
+                    session,
+                    "execute/sync",
+                    {
+                        "script": """
+                        const card = document.querySelector(".dash-card[data-widget-type='search-box']");
+                        if (!card) return null;
+                        const leading = card.querySelector('.search-leading');
+                        const input = card.querySelector('.search-input');
+                        if (!leading || !input) return null;
+                        const rect = leading.getBoundingClientRect();
+                        const svg = leading.querySelector('svg');
+                        const badge = leading.querySelector('.search-engine-badge');
+                        return {
+                            engine: leading.dataset.engine || '',
+                            kind: leading.dataset.iconKind || '',
+                            placeholder: input.placeholder,
+                            hasLens: Boolean(leading.querySelector('.search-lens')),
+                            hasEngineSvg: Boolean(leading.querySelector('.search-engine-svg')),
+                            svgShapes: svg ? svg.children.length : 0,
+                            badgeText: badge ? badge.textContent : '',
+                            width: rect.width,
+                            height: rect.height,
+                        };
+                        """,
+                        "args": [],
+                    },
+                )
+
+            # 1. With no default search engine selected, show the magnifying glass.
+            command(port, session, "url", {"url": "about:dashboard"})
+            initial = wait_for(
+                port,
+                session,
+                """
+                const leading = document.querySelector(".dash-card[data-widget-type='search-box'] .search-leading");
+                const select = document.querySelector(".dash-card[data-widget-type='search-box'] .search-engine-select");
+                return leading && select && select.options.length > 10 && leading.dataset.iconKind === 'search';
+                """,
+            )
+            assert initial
+            st = leading_state()
+            assert st["engine"] == "" and st["kind"] == "search" and st["hasLens"], st
+            assert st["placeholder"] == "Search the web…", st
+            assert st["width"] >= 16 and st["height"] >= 16, st
+
+            # 2. Open Settings in a second tab and change default search engine; the dashboard updates live.
+            status, payload, raw = webdriver.request(port, "GET", f"/session/{session}/window")
+            assert status == 200, raw
+            dash_handle = payload["value"]
+
+            settings_handle = command(port, session, "window/new", {"type": "tab"})["handle"]
+            command(port, session, "window", {"handle": settings_handle})
+            command(port, session, "url", {"url": "about:settings#search"})
+            wait_for(
+                port,
+                session,
+                "return document.querySelectorAll('#search-engine input').length > 10;",
+            )
+
+            def choose_in_settings(name):
+                command(port, session, "window", {"handle": settings_handle})
+                command(
+                    port,
+                    session,
+                    "execute/async",
+                    {
+                        "script": """
+                        const name = arguments[0];
+                        const done = arguments[1];
+                        document.addEventListener('WebUIMessage', function listener(event) {
+                            if (event.detail.name !== 'loadSettings') return;
+                            if (!Object.hasOwn(event.detail.data, 'searchEngine')) return;
+                            if ((event.detail.data.searchEngine.engine || '') !== name) return;
+                            document.removeEventListener('WebUIMessage', listener);
+                            done();
+                        });
+                        [...document.querySelectorAll('#search-engine input')]
+                            .find(r => r.value === name).click();
+                        """,
+                        "args": [name],
+                    },
+                )
+                command(port, session, "window", {"handle": dash_handle})
+
+            # Built-in engine: DuckDuckGo
+            choose_in_settings("DuckDuckGo")
+            wait_for(
+                port,
+                session,
+                "return document.querySelector('.search-leading')?.dataset.engine === 'DuckDuckGo';",
+            )
+            st = leading_state()
+            assert st["kind"] == "builtin" and st["hasEngineSvg"] and st["svgShapes"] > 0, st
+            assert st["placeholder"] == "Search with DuckDuckGo…", st
+
+            # Switch to Google
+            choose_in_settings("Google")
+            wait_for(
+                port,
+                session,
+                "return document.querySelector('.search-leading')?.dataset.engine === 'Google';",
+            )
+            st = leading_state()
+            assert st["kind"] == "builtin" and st["hasEngineSvg"] and st["svgShapes"] == 4, st
+            assert st["placeholder"] == "Search with Google…", st
+
+            # Custom search engine shows site badge fallback (or favicon if known)
+            choose_in_settings("Wiki Custom")
+            wait_for(
+                port,
+                session,
+                "return document.querySelector('.search-leading')?.dataset.engine === 'Wiki Custom';",
+            )
+            st = leading_state()
+            assert st["kind"] == "custom" and st["badgeText"] == "W", st
+            assert st["placeholder"] == "Search with Wiki Custom…", st
+
+            # Clear default engine -> reverts live to magnifying glass
+            choose_in_settings("")
+            wait_for(
+                port,
+                session,
+                "return document.querySelector('.search-leading')?.dataset.iconKind === 'search';",
+            )
+            st = leading_state()
+            assert st["engine"] == "" and st["hasLens"] and st["placeholder"] == "Search the web…", st
+
+            # 3. Selecting an engine via the widget's engine dropdown updates the icon immediately.
+            for engine_name in ("Bing", "Brave", "Ecosia", "Kagi", "Mojeek", "Qwant", "Startpage", "Yahoo", "Yandex"):
+                command(
+                    port,
+                    session,
+                    "execute/sync",
+                    {
+                        "script": """
+                        const sel = document.querySelector(".dash-card[data-widget-type='search-box'] .search-engine-select");
+                        sel.value = arguments[0];
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                        """,
+                        "args": [engine_name],
+                    },
+                )
+                st = leading_state()
+                assert st["engine"] == engine_name and st["kind"] == "builtin" and st["hasEngineSvg"] and st["svgShapes"] > 0, (
+                    engine_name,
+                    st,
+                )
+                assert st["placeholder"] == f"Search with {engine_name}…", (engine_name, st)
+
+            print("PASS: Search box displays selected search engine icon and updates live with Settings and picker")
+        finally:
+            if session:
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
             process.terminate()
             try:
                 process.wait(timeout=5)
@@ -1214,6 +1419,7 @@ def main():
     if args.graphical:
         test_graphical_dashboard_end_to_end(args.webdriver_binary)
         test_graphical_image_widget(args.webdriver_binary)
+        test_graphical_search_box_engine_icon(args.webdriver_binary)
 
 
 if __name__ == "__main__":
