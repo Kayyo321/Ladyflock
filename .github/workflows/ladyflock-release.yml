@@ -251,6 +251,29 @@ jobs:
             Add-Content -Path $env:GITHUB_PATH -Value $installed
           }
 
+      # Visual Studio's C++ library only accepts the Clang that ships with it, which is newer than the LLVM installed on
+      # GitHub's Windows runners. Use Visual Studio's own clang-cl, or a current LLVM if Visual Studio has none.
+      - name: Use a clang-cl that Visual Studio supports
+        if: ${{ matrix.windows }}
+        shell: pwsh
+        run: |
+          function Get-ClangMajor($clang) {
+            $version = & $clang --version | Select-Object -First 1
+            if ($version -match 'clang version (\d+)') { return [int]$Matches[1] }
+            return 0
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $bundled = Join-Path $vs 'VC\Tools\Llvm\x64\bin'
+          if ((Test-Path "$bundled\clang-cl.exe") -and ((Get-ClangMajor "$bundled\clang-cl.exe") -ge 22)) {
+            Add-Content -Path $env:GITHUB_PATH -Value $bundled
+            & "$bundled\clang-cl.exe" --version
+          } else {
+            choco upgrade -y llvm --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\LLVM\bin"
+            & "$env:ProgramFiles\LLVM\bin\clang-cl.exe" --version
+          }
+
       - name: Restore the vcpkg packages of this pull request
         if: ${{ github.event_name == 'pull_request' }}
         uses: actions/cache/restore@v6
@@ -268,6 +291,8 @@ jobs:
           version: ${{ needs.Source.outputs.version }}
           use_caches: false
           extra_cmake_options: ${{ env.RELEASE_CMAKE_OPTIONS }}
+          # GitHub's macOS 26 runners have Xcode 26.6 at the newest, which Ladyflock builds with.
+          xcode_version: '26.6'
 
       # The packages built by vcpkg are kept for the next run of the same pull request, so that fixing a late step
       # doesn't build Qt again. Release builds never use them.
