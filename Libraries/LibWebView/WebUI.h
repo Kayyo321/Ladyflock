@@ -11,6 +11,7 @@
 #include <AK/JsonValue.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/Optional.h>
+#include <AK/OwnPtr.h>
 #include <AK/RefPtr.h>
 #include <AK/Span.h>
 #include <AK/String.h>
@@ -26,9 +27,13 @@
 
 namespace WebView {
 
+class WebUINerdModeObserver;
+
 class WEBVIEW_API WebUI
     : public IPC::ConnectionToServer<WebUIClientEndpoint, WebUIServerEndpoint>
     , public WebUIClientEndpoint {
+    friend class WebUINerdModeObserver;
+
 public:
     enum class PageType {
         Static,
@@ -67,6 +72,17 @@ protected:
     virtual void register_interfaces() { }
     void register_interface(StringView name, Interface);
 
+    // Whether Nerd Mode is on, for a page to send along with what it shows first.
+    static bool nerd_mode_enabled();
+
+    // A page that shows Nerd Mode stats opts in here, from register_interfaces(), and then hears of Nerd Mode turning on
+    // or off through nerd_mode_changed(). A page that is a SettingsObserver of its own overrides nerd_mode_changed()
+    // instead, and does not opt in.
+    void observe_nerd_mode();
+
+    // Sends the page a "nerdModeChanged" message, with whether Nerd Mode is now on.
+    virtual void nerd_mode_changed();
+
 private:
     virtual void die() override;
     virtual void received_message(String name, JsonValue data) override;
@@ -76,6 +92,8 @@ private:
     String m_host;
 
     HashMap<StringView, Interface> m_interfaces;
+
+    OwnPtr<WebUINerdModeObserver> m_nerd_mode_observer;
 };
 
 #define WEB_UI(WebUIType)                                                                                                                       \

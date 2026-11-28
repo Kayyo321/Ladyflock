@@ -1116,6 +1116,12 @@ public:
 
     virtual void page_did_block_resource([[maybe_unused]] URL::URL const& url, [[maybe_unused]] StringView kind) { }
     virtual void page_did_strip_tracking_parameters([[maybe_unused]] size_t removed_parameter_count) { }
+    // Every network activity of the page's fetches, before it is reported to DevTools. Nerd Mode counts requests here.
+    virtual void page_did_observe_network_activity([[maybe_unused]] Fetch::Engine::Event::NetworkActivity const&) { }
+    // Whether Nerd Mode collects the page's navigation statistics now. While it does not, no fetch looks up its top-level
+    // document to be counted (NerdMode.md §8). The top-level document keeps the details of its own navigation response
+    // either way (Fetch::Infrastructure::NavigationNetworkDetails).
+    virtual bool collects_navigation_network_details() const { return false; }
     virtual void page_did_start_network_request([[maybe_unused]] u64 request_id, [[maybe_unused]] URL::URL const& url, [[maybe_unused]] ByteString const& method, [[maybe_unused]] Vector<HTTP::Header> const& request_headers, [[maybe_unused]] ReadonlyBytes request_body, [[maybe_unused]] Optional<String> initiator_type, [[maybe_unused]] String const& referrer_policy, [[maybe_unused]] bool is_navigation_request, [[maybe_unused]] Fetch::Infrastructure::Request::Priority priority) { }
     virtual void page_did_receive_network_response_headers([[maybe_unused]] u64 request_id, [[maybe_unused]] u32 status_code, [[maybe_unused]] Optional<String> reason_phrase, [[maybe_unused]] Vector<HTTP::Header> const& response_headers, [[maybe_unused]] Requests::CacheState cache_state) { }
     virtual void page_did_receive_network_response_body([[maybe_unused]] u64 request_id, [[maybe_unused]] ReadonlyBytes data) { }

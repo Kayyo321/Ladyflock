@@ -23,6 +23,10 @@ public:
 private:
     virtual void register_interfaces() override;
 
+    // Nerd Mode reaches the page the same way a change of the decisions does: the report is sent again, with whether
+    // Nerd Mode is on in it.
+    virtual void nerd_mode_changed() override;
+
     void load_platform_features();
 };
 

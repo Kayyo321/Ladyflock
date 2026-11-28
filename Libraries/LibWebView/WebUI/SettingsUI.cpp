@@ -122,6 +122,9 @@ void SettingsUI::register_interfaces()
     register_interface("setAppearance"sv, [this](auto const& data) {
         set_appearance(data);
     });
+    register_interface("setNerdMode"sv, [this](auto const& data) {
+        set_nerd_mode(data);
+    });
     register_interface("makeDefaultBrowser"sv, [this](auto const& data) {
         make_default_browser(data);
     });
@@ -147,6 +150,9 @@ void SettingsUI::register_interfaces()
 
     register_interface("setNewTabPageURL"sv, [this](auto const& data) {
         set_new_tab_page_url(data);
+    });
+    register_interface("setAddressBarPosition"sv, [this](auto const& data) {
+        set_address_bar_position(data);
     });
     register_interface("setRestorePreviousSession"sv, [this](auto const& data) {
         set_restore_previous_session(data);
@@ -236,6 +242,7 @@ void SettingsUI::load_features()
     features.set("primaryPaste"_string, application.supports_clipboard_type(Application::ClipboardType::Selection));
     features.set("verticalTabs"_string, application.supports_vertical_tabs());
     features.set("newTabDashboard"_string, application.supports_new_tab_dashboard());
+    features.set("addressBarPosition"_string, application.supports_address_bar_position());
     features.set("geolocation"_string, Core::GeolocationProvider::is_available());
 
     async_send_message("loadFeatures"sv, move(features));
@@ -433,6 +440,27 @@ void SettingsUI::set_appearance(JsonValue const& appearance)
 {
     auto parsed_appearance = Settings::parse_appearance(appearance);
     Application::settings().set_appearance(parsed_appearance);
+}
+
+void SettingsUI::set_nerd_mode(JsonValue const& nerd_mode)
+{
+    if (!nerd_mode.is_bool())
+        return;
+
+    Application::settings().set_nerd_mode(nerd_mode.as_bool());
+}
+
+// Only the position changes, so a page that sends this cannot reset any other setting.
+void SettingsUI::set_address_bar_position(JsonValue const& position)
+{
+    if (!position.is_string())
+        return;
+
+    auto address_bar_position = address_bar_position_from_string(position.as_string());
+    if (!address_bar_position.has_value())
+        return;
+
+    Application::settings().set_address_bar_position(*address_bar_position);
 }
 
 void SettingsUI::set_content_settings(JsonValue const& content_settings)

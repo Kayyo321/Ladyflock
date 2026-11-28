@@ -31,6 +31,7 @@
 #include <LibWebView/HistoryVisitTransition.h>
 #include <LibWebView/MicrophoneAuthorizer.h>
 #include <LibWebView/SessionHistory.h>
+#include <LibWebView/TabNerdStats.h>
 #include <LibWebView/TabPerformanceStats.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
@@ -49,6 +50,7 @@ struct WebView::ContentBlockingSnapshot {
     Optional<String> site;
     WebView::ContentBlockingState state;
     Vector<WebView::BlockedResource> blocked_resources;
+    u32 blocked_request_count;
 }
 
 [ExistingCpp]
@@ -70,6 +72,37 @@ struct WebView::TabPerformanceStats {
     Optional<double> frames_per_second;
     Vector<double> cpu_history;
     u32 other_tabs_sharing_processes;
+    Optional<u64> top_level_child_id;
+    u32 process_count;
+    u32 subframe_count;
+    Optional<u64> total_download_bytes;
+    Optional<u64> total_upload_bytes;
+    Optional<i64> seconds_until_discarded;
+    Optional<WebView::DiscardBlockers> discard_blockers;
+    Optional<u64> observed_download_bytes;
+    Optional<u64> observed_upload_bytes;
+    Optional<u64> most_constrained_process_memory_bytes;
+    bool is_partial;
+}
+
+[ExistingCpp]
+struct WebView::ProcessTypeTelemetry {
+    WebView::ProcessType type;
+    u32 count;
+    u64 memory_bytes;
+    double cpu_percent;
+}
+
+[ExistingCpp]
+struct WebView::BrowserTelemetrySnapshot {
+    u64 total_memory_bytes;
+    double total_cpu_percent;
+    u32 total_process_count;
+    bool gpu_painting_enabled;
+    Optional<u64> http_disk_cache_bytes;
+    u64 http_disk_cache_limit_bytes;
+    Vector<WebView::ProcessTypeTelemetry> by_process_type;
+    bool is_partial;
 }
 
 [ExistingCpp]
@@ -132,6 +165,7 @@ struct Hub::UIInfo {
     bool supports_system_menu_bar;
     bool supports_vertical_tabs;
     bool supports_new_tab_dashboard;
+    bool supports_address_bar_position;
     bool supports_private_browsing_windows;
     bool supports_client_side_window_decorations;
     bool reports_scroll_momentum;
@@ -167,6 +201,11 @@ struct Hub::InitialState {
     ByteString profile_identity;
     bool profile_is_temporary;
     Privacy::NetworkMode privacy_network_mode;
+    // The effective limit for each WebContent process, --web-content-memory-limit included, or 0 for no limit.
+    u64 web_content_memory_limit_bytes;
+    // Whether top-level navigations drop tracking parameters, --privacy-strip-tracking-parameters or the managed policy.
+    // Nerd Mode's hover tag counts the ones a link would lose.
+    bool privacy_strips_tracking_parameters;
 }
 
 [ExistingCpp]
@@ -254,6 +293,8 @@ struct Hub::ViewState {
     Optional<URL::Origin> permission_origin;
     Vector<WebView::SitePermissionRow> site_permission_rows;
     String identity_id;
+    // The name the user gave the identity, which Nerd Mode shows in place of its ID.
+    String identity_name;
     bool persists_history;
 }
 
@@ -277,6 +318,10 @@ struct Hub::ExtensionItem {
     Optional<URL::URL> sidebar_url;
     // A newer version that the user's last update check found on Mozilla Add-ons.
     Optional<String> update_version;
+    // The version installed now, as its manifest gives it.
+    String version;
+    // Whether the toolbar action opens a popup in this tab, rather than telling the extension it was clicked.
+    bool has_popup;
 }
 
 // Browser-owned page binding for an application-handled WebUI document.
@@ -456,6 +501,14 @@ endpoint HubClient
     view_crash_overlay_state_change(u64 view_id, bool active) =|
     view_crash_report_saved(u64 view_id) =|
     view_performance_stats(u64 view_id, WebView::TabPerformanceStats stats) =|
+    // Nerd Mode samples, each for the collection the UI started for the view with view_set_nerd_stats_demand(), whose
+    // generation the source echoes back.
+    view_navigation_stats(u64 view_id, WebView::NerdStatsSource source, WebView::TabNavigationStats stats) =|
+    view_renderer_nerd_stats(u64 view_id, WebView::NerdStatsSource source, WebView::RendererNerdStats stats) =|
+    view_compositor_frame_stats(u64 view_id, WebView::NerdStatsSource source, Compositing::CompositorFrameStats stats) =|
+    // The view's active document was replaced or went away, so the samples of the old one no longer hold.
+    view_nerd_stats_cleared(u64 view_id) =|
+    app_browser_telemetry(WebView::BrowserTelemetrySnapshot snapshot) =|
     view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers) =|
     view_inspector_open_requested(u64 target_view_id, String panel, Optional<i64> node_id, u64 menu_generation) =|
     view_inspector_close_requested(u64 target_view_id) =|

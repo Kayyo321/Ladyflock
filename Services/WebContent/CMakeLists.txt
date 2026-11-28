@@ -4,6 +4,7 @@ set(SOURCES
     DevToolsConsoleClient.cpp
     DevToolsDebugger.cpp
     DevToolsIndexedDB.cpp
+    NavigationStatsCollector.cpp
     PageClient.cpp
     PageHost.cpp
     TestConnection.cpp

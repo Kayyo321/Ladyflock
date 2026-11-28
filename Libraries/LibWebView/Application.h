@@ -153,6 +153,8 @@ public:
     virtual bool supports_system_menu_bar() const { return false; }
     virtual bool supports_vertical_tabs() const { return false; }
     virtual bool supports_new_tab_dashboard() const { return false; }
+    // Whether the frontend can move the address field between the top and the bottom of its windows.
+    virtual bool supports_address_bar_position() const { return false; }
     virtual bool supports_private_browsing_windows() const { return false; }
     virtual bool supports_client_side_window_decorations() const { return false; }
     virtual bool supports_picture_in_picture() const;
@@ -310,6 +312,8 @@ public:
     void update_compositor_high_dynamic_range_surfaces();
     void update_compositor_display_metadata(Web::CompositorContextId, Optional<u64> display_id, double refresh_rate);
     void update_compositor_context_visibility(Web::CompositorContextId, Web::HTML::VisibilityState);
+    // Nerd Mode: starts the compositor's collection of the context's frame summary under the id given, or stops it.
+    void update_compositor_frame_stats_collection(Web::CompositorContextId, Optional<u64> collection_id);
     void update_compositor_context_presents_from_cpu_memory(Web::CompositorContextId, bool);
     void update_compositor_context_scales_frames_to_fit(Web::CompositorContextId, bool);
 

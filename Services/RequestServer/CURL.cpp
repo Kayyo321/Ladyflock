@@ -9,6 +9,7 @@
 #include <AK/Enumerate.h>
 #include <AK/Format.h>
 #include <LibPlatformFeatures/SystemFacts.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <RequestServer/AIA.h>
 #include <RequestServer/CURL.h>
 #include <RequestServer/CertificateExceptions.h>
@@ -90,7 +91,7 @@ static int verify_server_certificate_has_subject_alt_name(int preverify_ok, X509
 }
 
 // Our SSL context callbacks require OpenSSL's SSL_CTX.
-static bool curl_uses_openssl()
+bool curl_uses_openssl()
 {
     // Those callbacks change curl's SSL_CTX through the OpenSSL we link, which only holds when curl uses that same
     // OpenSSL. A system curl can load another one, for instance once the system has moved on to a newer OpenSSL than
@@ -115,6 +116,46 @@ static bool curl_uses_openssl()
         return true;
     }();
     return uses_openssl;
+}
+
+bool can_read_tls_session(curl_sslbackend backend, void const* internals, bool curl_uses_our_openssl)
+{
+    return backend == CURLSSLBACKEND_OPENSSL && internals && curl_uses_our_openssl;
+}
+
+Optional<String> tls_name_from_library(char const* name)
+{
+    if (!name)
+        return {};
+    StringView view { name, strlen(name) };
+    if (view.is_empty() || view.length() > Requests::ResponseConnectionInfo::maximum_tls_name_bytes || view == "unknown"sv || view == "(NONE)"sv)
+        return {};
+    auto result = String::from_utf8(view);
+    if (result.is_error())
+        return {};
+    return result.release_value();
+}
+
+Optional<TLSSessionNames> read_tls_session_names(CURL* handle)
+{
+    if (!handle)
+        return {};
+
+    curl_tlssessioninfo* session = nullptr;
+    if (curl_easy_getinfo(handle, CURLINFO_TLS_SSL_PTR, &session) != CURLE_OK || !session)
+        return {};
+    if (!can_read_tls_session(session->backend, session->internals, curl_uses_openssl()))
+        return {};
+
+    // For the OpenSSL backend, the internals of CURLINFO_TLS_SSL_PTR are the connection's SSL.
+    auto* ssl = static_cast<SSL*>(session->internals);
+    TLSSessionNames names;
+    names.version = tls_name_from_library(SSL_get_version(ssl));
+    if (auto const* cipher = SSL_get_current_cipher(ssl))
+        names.cipher_suite = tls_name_from_library(SSL_CIPHER_get_name(cipher));
+    if (!names.version.has_value() && !names.cipher_suite.has_value())
+        return {};
+    return names;
 }
 
 CURLcode configure_certificate_verification(CURL* handle, AIACollector& collector)

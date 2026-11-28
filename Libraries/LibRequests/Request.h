@@ -21,6 +21,7 @@
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/RequestTimingInfo.h>
 #include <LibRequests/RequestTransferLease.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <LibURL/URL.h>
 
 namespace Requests {
@@ -100,6 +101,10 @@ public:
     // The URL that RequestServer requested, which is the response's URL, as RequestServer follows no redirects. It is
     // known once the response's headers have been received.
     Optional<URL::URL> const& response_url() const { return m_response_url; }
+    // What RequestServer read from the connection the response arrived over, once it is known. RequestServer sends it
+    // before the headers, and again before the headers it sends to a client that adopts the request. It is absent for
+    // a response no connection carried, and while the browser does not ask for it.
+    Optional<ResponseConnectionInfo> const& connection_info() const { return m_connection_info; }
     bool stop();
     void set_body_delivery_paused(bool);
     void resume_body_delivery();
@@ -144,6 +149,7 @@ public:
     void did_finish(Badge<RequestClient>, u64 total_size, RequestTimingInfo const& timing_info, Optional<NetworkError> const& network_error);
     void did_receive_headers(Badge<RequestClient>, URL::URL url, NonnullRefPtr<HTTP::HeaderList> response_headers, Optional<u32> response_code, Optional<String> const& reason_phrase, CacheState cache_state, ByteString http_version);
     void did_transfer(Badge<RequestClient>);
+    void did_receive_connection_info(Badge<RequestClient>, ResponseConnectionInfo info) { m_connection_info = move(info); }
 
     void set_request_fd(Badge<RequestClient>, int fd);
     void set_request_body_file(Badge<RequestClient>, int fd, u64 offset, u64 size);
@@ -164,6 +170,7 @@ private:
     u64 m_request_id { 0 };
     u64 m_transport_epoch { 0 };
     Optional<RequestTransferLeaseKey> m_transfer_lease;
+    Optional<ResponseConnectionInfo> m_connection_info;
     int m_fd { -1 };
     bool m_fd_is_owned_by_read_stream { false };
 

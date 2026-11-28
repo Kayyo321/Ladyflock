@@ -48,6 +48,7 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/WebDriver/TimeoutsConfiguration.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/ConnectionDetailsDemand.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
@@ -1681,6 +1682,15 @@ void Application::update_compositor_display_metadata(Web::CompositorContextId co
     m_compositor_client->async_set_display_metadata(context_id, display_id, sanitized_display_refresh_rate(refresh_rate));
 }
 
+void Application::update_compositor_frame_stats_collection(Web::CompositorContextId context_id, Optional<u64> collection_id)
+{
+    if (!can_send_compositor_process_ipc(m_compositor_client))
+        return;
+    VERIFY(m_compositor_client);
+
+    m_compositor_client->async_set_frame_stats_collection(context_id, collection_id);
+}
+
 void Application::update_compositor_context_visibility(Web::CompositorContextId context_id, Web::HTML::VisibilityState visibility_state)
 {
     if (!can_send_compositor_process_ipc(m_compositor_client))
@@ -2729,6 +2739,7 @@ void Application::configure_request_server_control_client(Requests::RequestContr
     };
 
     TabPerformanceMonitor::configure(control_client);
+    configure_connection_details(control_client);
 }
 
 ErrorOr<void> Application::launch_devtools_server()

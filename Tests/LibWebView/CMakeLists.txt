@@ -13,6 +13,7 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-webdriver-browser-crash-recovery.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-compositor-reconnect.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-crash-report.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-nerd-crash-reports.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-worker-terminated-while-starting.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-window-size-reaches-every-page.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-worker-error-console.py ARGS $<TARGET_FILE:ladybird>)
@@ -28,7 +29,9 @@ if (BUILD_TESTING AND NOT WIN32)
     # The browser's UI runs on Qt's offscreen platform here, with no display. The macOS UI takes every window for an
     # AppKit view, which only the Cocoa platform makes.
     if (LINUX)
+        ladybird_python_test(test-webdriver-address-bar-position.py ARGS $<TARGET_FILE:WebDriver>)
         ladybird_python_test(test-webdriver-graphical-pointer-actions.py ARGS $<TARGET_FILE:WebDriver>)
+        ladybird_python_test(test-webdriver-nerd-qt-pages.py ARGS $<TARGET_FILE:WebDriver>)
     endif()
 
     ladybird_python_test(test-webdriver-addons.py ARGS $<TARGET_FILE:WebDriver>)
@@ -42,6 +45,8 @@ if (BUILD_TESTING AND NOT WIN32)
     ladybird_python_test(test-webdriver-element-send-keys-files.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-error-keep-alive.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-force-dark.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-nerd-mode.py ARGS $<TARGET_FILE:WebDriver>)
+    ladybird_python_test(test-webdriver-nerd-system-pages.py ARGS $<TARGET_FILE:WebDriver>)
     ladybird_python_test(test-webdriver-permissions-settings.py ARGS $<TARGET_FILE:WebDriver>)
     if (PDFJS_FOUND)
         ladybird_python_test(test-webdriver-pdf-viewer-ignores-the-csp-of-its-pdf.py ARGS $<TARGET_FILE:WebDriver>)
@@ -70,6 +75,7 @@ add_dependencies(TestLibWebView Compositor ExtensionVerifier ImageDecoder Reques
 
 set(TEST_SOURCES
     TestAccessibilityTreeManager.cpp
+    TestAddressBarPositionSettings.cpp
     TestAudioServerActivity.cpp
     TestAutocompleteMuxer.cpp
     TestAutocompleteRanker.cpp
@@ -89,6 +95,7 @@ set(TEST_SOURCES
     TestLingeringIndicator.cpp
     TestMediaSessionCoordinator.cpp
     TestNavigationLoader.cpp
+    TestNerdModeSettings.cpp
     TestNotificationAttribution.cpp
     TestNotificationFreedesktopArguments.cpp
     TestNowPlayingInfo.cpp
@@ -144,7 +151,8 @@ if ((APPLE AND NOT IOS) OR LINUX)
         "${LADYBIRD_SOURCE_DIR}/Services/WebDriver/WebSocket.cpp"
     )
     target_include_directories(TestLibWebView PRIVATE "${LADYBIRD_SOURCE_DIR}/Services" "${CMAKE_BINARY_DIR}/Services")
-    set_tests_properties(TestLibWebView PROPERTIES TIMEOUT 120)
+    # NB: The whole suite took about 105 s on macOS before the Nerd Mode renderer and compositor cases added about 12 s.
+    set_tests_properties(TestLibWebView PROPERTIES TIMEOUT 180)
 endif()
 
 if (APPLE AND NOT IOS)
@@ -179,6 +187,7 @@ if (NOT WIN32)
         TestLinkHoverStatus.cpp
         TestLocalFileNavigation.cpp
         TestNavigationDownloads.cpp
+        TestNavigationStats.cpp
         TestPictureInPictureUserActivation.cpp
         TestPictureInPictureWindowControls.cpp
         TestPictureInPictureWindowLifetime.cpp
@@ -192,6 +201,7 @@ if (NOT WIN32)
         TestRendererAttentionClaims.cpp
         TestRendererClipboardFormats.cpp
         TestRendererCookieAccess.cpp
+        TestRendererNerdStats.cpp
         TestRendererOriginClaims.cpp
         TestRendererResponseBodyClaims.cpp
         TestRendererViolationReports.cpp

@@ -15,11 +15,13 @@
 #include <LibIPC/Encoder.h>
 #include <LibIPC/Transport.h>
 #include <LibRequests/RequestTimingInfo.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include "TestPrivacyHelper.h"
 #include <RequestServer/CURL.h>
 #include <RequestServer/ConnectionFromClient.h>
+#include <RequestServer/Request.h>
 #include <RequestServer/ResourceSubstitutionMap.h>
 
 namespace {
@@ -169,6 +171,18 @@ private:
                 m_response_sockets.set(started.request_id(), move(response_socket));
             }
 
+            if (message->message_id() == Messages::RequestClient::ResponseConnectionInfoAvailable::static_message_id()) {
+                auto& available = static_cast<Messages::RequestClient::ResponseConnectionInfoAvailable&>(*message);
+                // NB: The connection is reported before the headers it describes.
+                EXPECT(!m_requests_with_headers.contains(available.request_id()));
+                m_connection_infos.set(available.request_id(), available.info());
+            }
+
+            if (message->message_id() == Messages::RequestClient::HeadersBecameAvailable::static_message_id()) {
+                auto& headers = static_cast<Messages::RequestClient::HeadersBecameAvailable&>(*message);
+                m_requests_with_headers.set(headers.request_id());
+            }
+
             if (message->message_id() == Messages::RequestClient::RequestFinished::static_message_id()) {
                 auto& finished = static_cast<Messages::RequestClient::RequestFinished&>(*message);
                 m_finished_requests.set(finished.request_id(), FinishedRequest { finished.timing_info(), finished.network_error(), MonotonicTime::now() - m_started_at.get(finished.request_id()).value() });
@@ -186,6 +200,12 @@ private:
     HashMap<u64, NonnullOwnPtr<Core::LocalSocket>> m_response_sockets;
     HashMap<u64, MonotonicTime> m_started_at;
     HashMap<u64, FinishedRequest> m_finished_requests;
+    HashMap<u64, Requests::ResponseConnectionInfo> m_connection_infos;
+    HashTable<u64> m_requests_with_headers;
+
+public:
+    Optional<Requests::ResponseConnectionInfo> connection_info(u64 request_id) const { return m_connection_infos.get(request_id).copy(); }
+    bool received_headers(u64 request_id) const { return m_requests_with_headers.contains(request_id); }
 };
 
 }
@@ -247,4 +267,105 @@ TEST_CASE(plain_http_has_no_secure_connection_start)
         return;
 
     EXPECT_EQ(finished->timing_info.secure_connect_start_microseconds, 0);
+}
+
+// RequestServer reads a response's connection only while the browser asks for it, so with Nerd Mode off it sends none.
+TEST_CASE(connection_details_are_not_reported_unless_enabled)
+{
+    TestServer server;
+    TestConnection connection { server };
+    HTTPServer http_server;
+
+    RequestServer::Request::set_connection_details_enabled(false);
+    auto finished = connection.fetch(1, http_server.url_for_path("/resource"sv), AK::Duration::from_seconds(10));
+    EXPECT(finished.has_value());
+    EXPECT(connection.received_headers(1));
+    EXPECT(!connection.connection_info(1).has_value());
+}
+
+// A plain HTTP connection reports the HTTP version it spoke, and no TLS session at all rather than an empty one.
+TEST_CASE(plain_http_connection_details_have_no_tls_session)
+{
+    TestServer server;
+    TestConnection connection { server };
+    HTTPServer http_server;
+
+    RequestServer::Request::set_connection_details_enabled(true);
+    auto finished = connection.fetch(1, http_server.url_for_path("/resource"sv), AK::Duration::from_seconds(10));
+    RequestServer::Request::set_connection_details_enabled(false);
+    EXPECT(finished.has_value());
+
+    auto info = connection.connection_info(1);
+    EXPECT(info.has_value());
+    if (!info.has_value())
+        return;
+    EXPECT_EQ(info->http_version, Requests::ALPNHttpVersion::Http1_1);
+    EXPECT(!info->tls_version.has_value());
+    EXPECT(!info->tls_cipher_suite.has_value());
+}
+
+// The TLS session libcurl reports is read only through the OpenSSL backend, only when curl uses the very OpenSSL
+// RequestServer links, and only when it has session internals at all.
+TEST_CASE(tls_session_is_read_only_from_a_compatible_backend)
+{
+    int session = 0;
+    EXPECT(RequestServer::can_read_tls_session(CURLSSLBACKEND_OPENSSL, &session, true));
+    EXPECT(!RequestServer::can_read_tls_session(CURLSSLBACKEND_OPENSSL, nullptr, true));
+    EXPECT(!RequestServer::can_read_tls_session(CURLSSLBACKEND_OPENSSL, &session, false));
+    EXPECT(!RequestServer::can_read_tls_session(CURLSSLBACKEND_NONE, &session, true));
+    EXPECT(!RequestServer::can_read_tls_session(CURLSSLBACKEND_GNUTLS, &session, true));
+    EXPECT(!RequestServer::can_read_tls_session(CURLSSLBACKEND_MBEDTLS, &session, true));
+}
+
+TEST_CASE(tls_names_omit_what_the_library_did_not_name)
+{
+    EXPECT_EQ(RequestServer::tls_name_from_library("TLSv1.3"), "TLSv1.3"_string);
+    EXPECT_EQ(RequestServer::tls_name_from_library("TLS_AES_256_GCM_SHA384"), "TLS_AES_256_GCM_SHA384"_string);
+    EXPECT(!RequestServer::tls_name_from_library(nullptr).has_value());
+    EXPECT(!RequestServer::tls_name_from_library("").has_value());
+    EXPECT(!RequestServer::tls_name_from_library("unknown").has_value());
+    EXPECT(!RequestServer::tls_name_from_library("(NONE)").has_value());
+    auto too_long = ByteString::repeated('A', Requests::ResponseConnectionInfo::maximum_tls_name_bytes + 1);
+    EXPECT(!RequestServer::tls_name_from_library(too_long.characters()).has_value());
+}
+
+// A handle without a transfer has no TLS session to read.
+TEST_CASE(no_tls_session_without_a_transfer)
+{
+    MUST(RequestServer::initialize_libcurl());
+    auto* handle = curl_easy_init();
+    VERIFY(handle);
+    EXPECT(!RequestServer::read_tls_session_names(handle).has_value());
+    curl_easy_cleanup(handle);
+    EXPECT(!RequestServer::read_tls_session_names(nullptr).has_value());
+}
+
+// The connection details that cross IPC are checked when decoded.
+TEST_CASE(response_connection_info_rejects_invalid_values)
+{
+    auto round_trip = [](Requests::ResponseConnectionInfo const& info) {
+        IPC::MessageBuffer message_buffer;
+        IPC::Encoder encoder { message_buffer };
+        MUST(encoder.encode(info));
+        FixedMemoryStream stream { message_buffer.data().span() };
+        Queue<IPC::Attachment> attachments;
+        IPC::Decoder decoder { stream, attachments };
+        return decoder.decode<Requests::ResponseConnectionInfo>();
+    };
+
+    Requests::ResponseConnectionInfo valid { .http_version = Requests::ALPNHttpVersion::Http2_TLS, .tls_version = "TLSv1.3"_string, .tls_cipher_suite = "TLS_AES_128_GCM_SHA256"_string };
+    auto decoded = round_trip(valid);
+    EXPECT(!decoded.is_error());
+    if (!decoded.is_error())
+        EXPECT(decoded.value() == valid);
+
+    Requests::ResponseConnectionInfo empty_name { .http_version = Requests::ALPNHttpVersion::Http1_1, .tls_version = String {}, .tls_cipher_suite = {} };
+    EXPECT(round_trip(empty_name).is_error());
+
+    Requests::ResponseConnectionInfo long_name { .http_version = Requests::ALPNHttpVersion::Http1_1, .tls_version = MUST(String::repeated('A', Requests::ResponseConnectionInfo::maximum_tls_name_bytes + 1)), .tls_cipher_suite = {} };
+    EXPECT(round_trip(long_name).is_error());
+
+    Requests::ResponseConnectionInfo bad_version;
+    bad_version.http_version = static_cast<Requests::ALPNHttpVersion>(static_cast<u32>(Requests::ALPNHttpVersion::Http3) + 1);
+    EXPECT(round_trip(bad_version).is_error());
 }

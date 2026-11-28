@@ -16,6 +16,10 @@ struct NetworkUsage {
     u64 page_id { 0 };
     u64 download_bytes { 0 };
     u64 upload_bytes { 0 };
+    // The attribution epoch that RequestServer was in when the request or WebSocket started. The browser opens a new
+    // epoch when a top-level load starts, so bytes of requests that an earlier document started can be told apart from
+    // those of its successor, even when one batch carries both.
+    u64 attribution_epoch { 0 };
 };
 
 }

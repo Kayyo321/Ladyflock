@@ -154,6 +154,24 @@
                 background-color: var(--control);
             }
 
+            /* Nerd Mode (NerdMode.md §5.13) shows more of the same report. It never changes which features are
+               collapsed, which the user chose and the page keeps. */
+            :root:not(.nerd-mode) .nerd-only {
+                display: none;
+            }
+
+            .nerd-detail {
+                margin-top: 2px;
+                overflow-wrap: anywhere;
+                color: var(--secondary-text-color);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+            }
+
+            #diagnostics dd {
+                font-variant-numeric: tabular-nums;
+            }
+
             @media (max-width: 640px) {
                 :root {
                     --indent: 10px;
@@ -198,6 +216,11 @@
             <h1>Support</h1>
         </header>
 
+        <div class="card-title nerd-only">Diagnostics</div>
+        <div class="card nerd-only">
+            <div class="card-body" id="diagnostics"></div>
+        </div>
+
         <div class="card-title">System</div>
         <div class="card">
             <div class="card-body" id="system"></div>
@@ -218,7 +241,7 @@
 
         <div class="card">
             <div class="card-body">
-                <details>
+                <details id="full-report">
                     <summary>Full report</summary>
                     <pre id="report"></pre>
                 </details>
@@ -230,6 +253,43 @@
             const headingRow = featuresElement.querySelector(".heading");
             const systemElement = document.querySelector("#system");
             const reportElement = document.querySelector("#report");
+            const diagnosticsElement = document.querySelector("#diagnostics");
+            const fullReportElement = document.querySelector("#full-report");
+
+            let nerdMode = false;
+            // Nerd Mode opens the full report unless the user opened or closed it themselves, and closes it again only if
+            // it opened it.
+            let fullReportToggledByUser = false;
+            let fullReportOpenedForNerdMode = false;
+            // The state the page last gave the full report itself, whose toggle event is not the user's.
+            let fullReportStateSetByPage = null;
+            fullReportElement.addEventListener("toggle", () => {
+                if (fullReportStateSetByPage !== null && fullReportElement.open === fullReportStateSetByPage) {
+                    fullReportStateSetByPage = null;
+                    return;
+                }
+                fullReportStateSetByPage = null;
+                fullReportToggledByUser = true;
+                fullReportOpenedForNerdMode = false;
+            });
+
+            function setFullReportOpen(open) {
+                if (fullReportElement.open === open) return;
+                fullReportStateSetByPage = open;
+                fullReportElement.open = open;
+            }
+
+            function applyNerdMode() {
+                document.documentElement.classList.toggle("nerd-mode", nerdMode);
+                if (fullReportToggledByUser) return;
+                if (nerdMode && !fullReportElement.open) {
+                    setFullReportOpen(true);
+                    fullReportOpenedForNerdMode = true;
+                } else if (!nerdMode && fullReportOpenedForNerdMode) {
+                    setFullReportOpen(false);
+                    fullReportOpenedForNerdMode = false;
+                }
+            }
 
             const collapsedStorageKey = "support.collapsedFeatures";
             let collapsed = new Set();
@@ -268,6 +328,16 @@
                     detail.textContent = feature.rule ? `${feature.reason} [${feature.rule}]` : feature.reason;
                     status.append(detail);
                 }
+
+                // The decision as the report records it, for comparing against a log or another machine's report.
+                const raw = [`id=${feature.id}`, `state=${feature.state}`, `process=${feature.process}`];
+                if (feature.forced) raw.push("forced");
+                if (feature.rule) raw.push(`rule=${feature.rule}`);
+                if (feature.dependency) raw.push(`depends on ${feature.dependency}`);
+                const nerdDetail = document.createElement("div");
+                nerdDetail.className = "nerd-detail nerd-only";
+                nerdDetail.textContent = raw.join(" · ");
+                status.append(nerdDetail);
                 return status;
             }
 
@@ -492,16 +562,53 @@
                 appendVideoDecodingSection();
             }
 
+            function countBy(values) {
+                const counts = new Map();
+                for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+                return [...counts].map(([value, count]) => `${count} ${value}`).join(", ");
+            }
+
+            function renderDiagnostics() {
+                diagnosticsElement.replaceChildren();
+                const features = report.features ?? [];
+                const list = document.createElement("dl");
+                list.id = "diagnostics-list";
+                const entries = [
+                    ["Features", String(features.length)],
+                    ["By state", countBy(features.map(feature => feature.state)) || "None"],
+                    ["By process", countBy(features.map(feature => feature.process)) || "None"],
+                    ["Forced", String(features.filter(feature => feature.forced).length)],
+                    ["Decided by a rule", String(features.filter(feature => feature.rule).length)],
+                    ["Build describes the GPU", yesNo(report.describes_gpu)],
+                    ["Build describes FFmpeg", yesNo(report.describes_ffmpeg)],
+                    ["System probe", report.probe_failure ? `Failed: ${report.probe_failure}` : "Succeeded"],
+                ];
+                for (const [term, description] of entries) {
+                    const termElement = document.createElement("dt");
+                    termElement.textContent = term;
+                    const descriptionElement = document.createElement("dd");
+                    descriptionElement.textContent = description;
+                    list.append(termElement, descriptionElement);
+                }
+                diagnosticsElement.append(list);
+            }
+
             function render() {
                 renderSystem();
                 renderFeatures();
+                renderDiagnostics();
                 reportElement.textContent = JSON.stringify(report, null, 4);
             }
 
             document.addEventListener("WebUIMessage", event => {
                 if (event.detail.name === "loadPlatformFeatures") {
-                    report = event.detail.data;
-                    render();
+                    const { nerdMode: enabled, ...received } = event.detail.data;
+                    nerdMode = enabled === true;
+                    // A change of Nerd Mode alone sends the same report again, which needs no new rows or queries.
+                    const unchanged = report !== null && JSON.stringify(received) === JSON.stringify(report);
+                    report = received;
+                    if (!unchanged) render();
+                    applyNerdMode();
                 }
             });
 

@@ -10,6 +10,7 @@
 #include <UI/Qt/BookmarkPopover.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/StringUtils.h>
 
 #include <QComboBox>
@@ -56,6 +57,69 @@ static size_t item_count_in_folder(ReadonlySpan<BookmarkItem> items, Optional<St
             return count;
     }
     return 0;
+}
+
+static Optional<String> nerd_timestamp(UnixDateTime time, StringView format)
+{
+    // NB: A time that was never recorded is no time at all, not the start of 1970.
+    if (time.offset_to_epoch() == AK::Duration::zero())
+        return {};
+    auto text = time.to_string(format, UnixDateTime::LocalTime::No);
+    if (text.is_error())
+        return {};
+    return text.release_value();
+}
+
+static String url_without_credentials(URL::URL url)
+{
+    if (url.includes_credentials()) {
+        url.set_username(""sv);
+        url.set_password(""sv);
+    }
+    return url.serialize();
+}
+
+static String item_count_text(size_t count)
+{
+    return MUST(String::formatted("{} {}", count, count == 1 ? "item"sv : "items"sv));
+}
+
+String bookmark_nerd_tooltip_text(BookmarkItem const& item)
+{
+    StringBuilder builder;
+    if (item.is_bookmark()) {
+        auto const& bookmark = item.bookmark();
+        auto url = url_without_credentials(bookmark.url);
+        if (bookmark.title.has_value() && !bookmark.title->is_empty())
+            builder.appendff("{}\n", *bookmark.title);
+        builder.append(url);
+    } else {
+        auto const& folder = item.folder();
+        if (folder.title.has_value() && !folder.title->is_empty())
+            builder.appendff("{}\n", *folder.title);
+        builder.append(item_count_text(folder.children.size()));
+    }
+    static constexpr auto iso_8601 = "%Y-%m-%dT%H:%M:%SZ"sv;
+    if (auto added = nerd_timestamp(item.date_added, iso_8601); added.has_value())
+        builder.appendff("\nAdded: {}", *added);
+    if (auto modified = nerd_timestamp(item.last_modified, iso_8601); modified.has_value())
+        builder.appendff("\nModified: {}", *modified);
+    return MUST(builder.to_string());
+}
+
+String bookmark_nerd_footer_text(BookmarkItem const& item, size_t parent_folder_item_count)
+{
+    StringBuilder builder;
+    builder.appendff("ID {} · {} in its folder", item.id.bytes_as_string_view().substring_view(0, min<size_t>(8, item.id.bytes().size())), item_count_text(parent_folder_item_count));
+    static constexpr auto iso_date = "%Y-%m-%d"sv;
+    Vector<String> times;
+    if (auto added = nerd_timestamp(item.date_added, iso_date); added.has_value())
+        times.append(MUST(String::formatted("Added {}", *added)));
+    if (auto modified = nerd_timestamp(item.last_modified, iso_date); modified.has_value())
+        times.append(MUST(String::formatted("Modified {}", *modified)));
+    if (!times.is_empty())
+        builder.appendff("\n{}", MUST(String::join(" · "sv, times)));
+    return MUST(builder.to_string());
 }
 
 BookmarkPopover::BookmarkPopover(QWidget* parent)
@@ -125,6 +189,38 @@ BookmarkPopover::BookmarkPopover(QWidget* parent)
     QObject::connect(done_button, &QPushButton::clicked, this, [this] { close(); });
     buttons->addWidget(done_button);
     layout->addLayout(buttons);
+
+    // NB: The footer reuses the muted style of the field labels, which every theme keeps legible on the popover.
+    m_nerd_footer = new QLabel(&card());
+    m_nerd_footer->setObjectName("LadybirdBookmarkPopoverLabel");
+    m_nerd_footer->setWordWrap(true);
+    m_nerd_footer->setTextFormat(Qt::PlainText);
+    m_nerd_footer->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto footer_font = m_nerd_footer->font();
+    footer_font.setFeature(QFont::Tag("tnum"), 1);
+    m_nerd_footer->setFont(footer_font);
+    m_nerd_footer->hide();
+    layout->addWidget(m_nerd_footer);
+    QObject::connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_mode_toggled, this, [this] {
+        update_nerd_footer();
+        adjustSize();
+    });
+}
+
+void BookmarkPopover::update_nerd_footer()
+{
+    auto& store = Application::bookmark_store();
+    auto item = NerdTelemetry::the().is_enabled() ? store.find_item_by_id(m_bookmark_id) : Optional<BookmarkItem const&> {};
+    if (!item.has_value()) {
+        m_nerd_footer->hide();
+        return;
+    }
+    auto place = find_bookmark_place(store.root_items(), m_bookmark_id);
+    m_nerd_footer->setText(qstring_from_ak_string(bookmark_nerd_footer_text(*item, place.has_value() ? place->sibling_count : 0)));
+    QStringList tooltip { QStringLiteral("ID %1").arg(qstring_from_ak_string(item->id)) };
+    tooltip.append(qstring_from_ak_string(bookmark_nerd_tooltip_text(*item)));
+    m_nerd_footer->setToolTip(tooltip.join('\n'));
+    m_nerd_footer->show();
 }
 
 void BookmarkPopover::set_bookmark(String id, JustAdded just_added)
@@ -132,6 +228,7 @@ void BookmarkPopover::set_bookmark(String id, JustAdded just_added)
     m_bookmark_id = AK::move(id);
     m_is_removed = false;
     m_title_label->setText(just_added == JustAdded::Yes ? "Bookmark added" : "Edit bookmark");
+    update_nerd_footer();
 
     auto& store = Application::bookmark_store();
     auto item = store.find_item_by_id(m_bookmark_id);

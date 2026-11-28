@@ -20,12 +20,15 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BookmarksBar.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/NotificationBar.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/SplitView.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TabNerdPresentation.h>
 #include <UI/Qt/WindowToolbar.h>
 
+#include <QFont>
 #include <QHash>
 #include <QLabel>
 #include <QPixmap>
@@ -82,7 +85,9 @@ enum class TabLayout : u8 {
     VerticalExpanded,
 };
 
-class TabBar final : public QTabBar {
+class TabBar final
+    : public QTabBar
+    , public WebView::SettingsObserver {
     Q_OBJECT
 
 public:
@@ -253,6 +258,36 @@ private:
     TabMicrophoneIndicator* microphone_indicator(int index) const;
     int horizontal_tab_min_width(int index) const;
     int horizontal_tab_share() const;
+
+    // Nerd Mode (NerdMode.md §5.1): each tab's mark, and the rich tooltip.
+    virtual void nerd_mode_changed() override;
+    virtual void config_variable_changed(WebView::ConfigVariableID) override;
+    void update_nerd_mode_state();
+    // Takes each tab's figures again, and repaints once if any mark changed.
+    void refresh_nerd_badges();
+    void refresh_nerd_badges_soon();
+    bool m_nerd_badges_refresh_pending { false };
+    bool m_is_connected_to_nerd_telemetry { false };
+    bool shows_nerd_badges() const;
+    Optional<ToolTipContent> nerd_tooltip_at(int index) const;
+    TabNerdPlacement nerd_placement_of(int index, bool is_pinned_tile) const;
+    QColor nerd_tab_surface(int index, bool is_hovered, qreal selection) const;
+    void paint_nerd_pressure_mark(QPainter&, TabNerdIndicatorKind, WebView::PressureLevel, QRectF const& shape_rect, QColor const& surface) const;
+    // A tab's mark as it was last sampled, which painting reads, so painting takes no samples of its own.
+    struct NerdBadge {
+        Optional<QString> pill_text;
+        Optional<QString> stat_text;
+        Optional<QString> stat_text_with_cpu;
+        Optional<QString> micro_label;
+        WebView::PressureLevel pressure { WebView::PressureLevel::Normal };
+
+        bool operator==(NerdBadge const&) const = default;
+    };
+    NerdTelemetry::Interest m_nerd_interest;
+    HashMap<Tab const*, NerdBadge> m_nerd_badges;
+    QFont m_nerd_font;
+    int m_nerd_pill_reserved_width { 0 };
+    int m_nerd_stat_reserved_width { 0 };
 
     QPointer<TabWidget> m_tab_widget;
 
@@ -453,6 +488,9 @@ private:
     bool vertical_tabs_hold_window_controls() const;
     int sidebar_ladybird_button_inset(bool after_window_controls) const;
     bool toolbar_is_in_sidebar() const;
+    // With the address field at the bottom, whether its row is above the footer of the open sidebar that holds the
+    // toolbar, rather than at the bottom of the page column.
+    bool bottom_field_row_is_in_sidebar() const;
     int vertical_tabs_header_spacing() const;
     int minimum_vertical_tabs_expanded_width() const;
 

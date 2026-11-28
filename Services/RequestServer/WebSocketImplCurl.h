@@ -28,7 +28,7 @@ public:
     static NonnullRefPtr<WebSocketImplCurl> create(CURLM*, IsPrivate);
 
     void set_proxy(Optional<HTTP::Proxy> proxy) { m_proxy = move(proxy); }
-    void set_performance_origin(int client_id, u64 page_id) { m_performance_origin = { client_id, page_id, 0, 0 }; }
+    void set_performance_origin(int client_id, u64 page_id);
 
     virtual void connect(WebSocket::ConnectionInfo const&) override;
     virtual ErrorOr<ByteBuffer> read(int max_size) override;

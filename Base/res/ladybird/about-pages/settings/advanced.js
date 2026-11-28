@@ -70,7 +70,8 @@ function createRow(variable) {
     row.classList.add("config-row");
     row.classList.add("inline-container");
     row.classList.add("control-row");
-    row.dataset.filterText = `${variable.title} ${variable.description}`.toLowerCase();
+    // NB: The key is included, so that a group of keys such as nerd_mode.* can be filtered for.
+    row.dataset.filterText = `${variable.name} ${variable.title} ${variable.description}`.toLowerCase();
 
     const title = document.createElement("p");
     title.textContent = variable.title;

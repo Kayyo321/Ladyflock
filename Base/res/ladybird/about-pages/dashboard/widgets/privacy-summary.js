@@ -4,9 +4,13 @@
  *
  * #11 Privacy Summary (privacy-summary)
  * Scoped PrivacyPolicyCoordinator + PrivacyActivity snapshot.
+ *
+ * In Nerd Mode it also shows the session's live policy epoch and its network route as the browser redacts it, and
+ * the compact tile gets the counters on one line.
  */
 
 import { icon } from "../icons.js";
+import { nerdPoller } from "../nerd-status.js";
 
 const MODE_LABELS = { allow: "Allow", offline: "Offline" };
 
@@ -63,6 +67,28 @@ export function mount(root, api) {
             root.append(figures);
         }
 
+        if (api.nerdMode) {
+            const c = summary.counters || {};
+            const nerd = el("dl", "priv-nerd dash-nerd");
+            const add = (label, value, title) => {
+                const row = el("div", "priv-nerd-row");
+                row.append(el("dt", "dash-muted", label), el("dd", "", String(value)));
+                if (title)
+                    row.title = title;
+                nerd.append(row);
+            };
+            if (typeof summary.epoch === "number")
+                add("Policy epoch", summary.epoch, "Goes up each time this session's privacy policy is committed");
+            if (tier !== "expanded")
+                add("Route", summary.route || "Direct", "The network route, with credentials and addresses redacted");
+            if (tier === "compact") {
+                add("Sanitized", c.navigationsSanitized ?? 0, "Sanitized navigations");
+                add("Params", c.trackingParametersRemoved ?? 0, "Tracking parameters stripped");
+                add("Script-blocked", c.navigationsWithScriptingBlocked ?? 0, "Navigations with scripting blocked");
+            }
+            root.append(nerd);
+        }
+
         if (tier === "expanded") {
             const details = el("ul", "dash-list priv-details");
             const rows = [
@@ -85,14 +111,50 @@ export function mount(root, api) {
         }
     }
 
+    let reportedFirstLoad = false;
+    let renderedKey = null;
     async function load() {
-        summary = await api.request("privacy.summary", {});
+        let next;
+        try {
+            next = await api.request("privacy.summary", {});
+        } catch (err) {
+            if (!reportedFirstLoad)
+                api.reportError(err.message);
+            reportedFirstLoad = true;
+            throw err;
+        }
+        reportedFirstLoad = true;
+        summary = next;
+        // NB: A sample that changed nothing leaves the card as it is, so a poll never takes the focus from its button.
+        const key = `${api.nerdMode}|${JSON.stringify(summary)}`;
+        if (key === renderedKey)
+            return;
+        renderedKey = key;
         render();
     }
 
-    const offPrivacy = api.onEvent("privacyChanged", () => load());
+    // NB: In Nerd Mode the epoch, route and counters are live: a commit, a route change or a counter that went up
+    //     while browsing reaches an open board within one poll. Outside Nerd Mode the card loads once, and again on
+    //     each push. Every load goes through the poller, so a push, a sample and a Nerd Mode change never overlap.
+    let loadWanted = true;
+    const poller = nerdPoller(
+        () => {
+            loadWanted = false;
+            return load();
+        },
+        () => api.nerdMode || loadWanted
+    );
+    const refresh = () => {
+        loadWanted = true;
+        poller.now();
+    };
+    const offPrivacy = api.onEvent("privacyChanged", refresh);
+    const offNerd = api.onNerdModeChange(() => {
+        loadWanted = true;
+        poller.restart();
+    });
 
-    load().catch(err => api.reportError(err.message));
+    poller.restart();
 
     return {
         onUpdate(next) {
@@ -100,7 +162,9 @@ export function mount(root, api) {
             render();
         },
         unmount() {
+            poller.stop();
             offPrivacy();
+            offNerd();
         },
     };
 }

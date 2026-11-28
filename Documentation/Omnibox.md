@@ -285,8 +285,10 @@ bookmarked. Forgetting a site and clearing all history remove the corresponding 
 
 ## Private browsing
 
-Private autocomplete reads normal-profile history, bookmarks, and adaptive associations so local
-suggestions remain useful. It does not write history or engagement data.
+Each location bar suggests from the history and adaptive associations of its window's identity
+only (`AutocompleteHistoryScope`): a named identity reads and records its own, never the default
+identity's. Private autocomplete reads no history or adaptive associations at all, and writes
+none; it still suggests bookmarks. A tab whose identity is not known yet suggests from no history.
 
 Remote suggestions use the private RequestServer connection. No history, bookmark, or engagement
 data is sent to the search provider; the request contains only the query required by the configured

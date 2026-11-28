@@ -10,6 +10,7 @@ set(TEST_SOURCES
     TestGCHeapGroup.cpp
     TestGCIdleCollection.cpp
     TestGCIncrementalSweep.cpp
+    TestGCTelemetry.cpp
     TestGCThreads.cpp
     TestGCTypeIsolation.cpp
     TestGCVisitor.cpp

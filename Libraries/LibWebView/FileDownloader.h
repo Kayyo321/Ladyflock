@@ -109,8 +109,13 @@ public:
         IsPrivate is_private { IsPrivate::No };
         // Empty for the default identity, and for the private one.
         String identity_id;
+
+        // Whether the download is this owner's: the scopes must match completely.
+        bool owns(Download const& download) const { return download.is_private == is_private && download.identity_id == identity_id; }
     };
     static Owner owner_for(BrowsingSession const&);
+    // The owner of a session of this identity, either spelling of the default and private identities included.
+    static Owner owner_for(IsPrivate, StringView identity_id);
 
     u64 download_file(Owner, URL::URL const&, LexicalPath, MayReplaceDestination = MayReplaceDestination::No);
     using ResponseFinished = Function<void(u64 decoded_body_size, Requests::RequestTimingInfo const*,
@@ -131,12 +136,13 @@ public:
     void resume_download(u64 id);
     void pause_active_downloads();
     void fail_download(u64 id, String);
-    Vector<u64> prune_inactive_downloads(IsPrivate);
+    // Prunes the finished downloads of one owner only, so a page of one identity never clears another's.
+    Vector<u64> prune_inactive_downloads_of_owner(Owner const&);
     Vector<u64> remove_inactive_downloads_created_since(UnixDateTime, Optional<IsPrivate> = {});
 
     ReadonlySpan<Download> downloads() const { return m_downloads.span(); }
-    // The downloads of one browsing session, which that session's UI lists without the other's.
-    Vector<Download> downloads_of_session(IsPrivate) const;
+    // The downloads of one owner, which that identity's UI lists without any other's.
+    Vector<Download> downloads_of_owner(Owner const&) const;
     Optional<Download const&> download(u64 id) const;
 
     Vector<SegmentProgress> segment_progress(u64 id) const;

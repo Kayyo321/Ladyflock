@@ -229,10 +229,32 @@ static constexpr int TAB_CONTENT_BUTTON_GAP = 6;
 static constexpr int HORIZONTAL_TAB_CLOSE_BUTTON_GAP = 2;
 static constexpr int DROP_PREVIEW_DURATION_MS = 150;
 static constexpr int TAB_TITLE_FADE_WIDTH = 24;
+// Nerd Mode's pills and stats (NerdMode.md §5.1A, §7).
+static constexpr qreal NERD_FONT_MINIMUM_POINT_SIZE = 9.5;
+static constexpr qreal NERD_FONT_MAXIMUM_POINT_SIZE = 10.5;
+static constexpr int NERD_PILL_HORIZONTAL_PADDING = 5;
+static constexpr int NERD_PILL_VERTICAL_PADDING = 2;
+static constexpr qreal NERD_PILL_RADIUS = 4;
+static constexpr int NERD_INDICATOR_GAP = 6;
+// A tab keeps at least this much of its title beside a pill or stat, or it shows neither.
+static constexpr int NERD_MINIMUM_TITLE_WIDTH = 24;
+static constexpr qreal NERD_PILL_FILL_OPACITY = 0.08;
+static constexpr int NERD_MICRO_LABEL_INSET = 3;
 // In the sidebar's rows, the speaker is a larger button with a larger icon, so that it matches the close button's weight.
 static constexpr int SIDEBAR_ROW_AUDIO_BUTTON_SIZE = 22;
 static constexpr int SIDEBAR_ROW_AUDIO_ICON_SIZE = 16;
 static constexpr int SIDEBAR_ROW_BUTTON_GAP = 4;
+// A sidebar row's button shows only with this much room between it and the favicon.
+static constexpr int SIDEBAR_ROW_BUTTON_FAVICON_ROOM = 6;
+
+// Whether a sidebar row's close button takes its place at the end of the row. While the sidebar opens or closes, the
+// button hides as the titles fade, but keeps its place, so that the title, the speaker and the stat before it stay put.
+static bool sidebar_row_close_button_holds_slot(QWidget const& close_button, int icon_left, bool is_toggling)
+{
+    if (close_button.isVisible())
+        return true;
+    return is_toggling && close_button.x() - SIDEBAR_ROW_BUTTON_FAVICON_ROOM >= icon_left + TAB_ICON_SIZE;
+}
 // The close button of a tab that is neither selected nor hovered is dimmed, so that a row of them steps back.
 static constexpr qreal QUIET_TAB_CLOSE_BUTTON_OPACITY_LIGHT = 0.75;
 static constexpr qreal QUIET_TAB_CLOSE_BUTTON_OPACITY_DARK = 0.55;
@@ -744,6 +766,7 @@ private:
 
 TabBar::TabBar(TabWidget* tab_widget)
     : QTabBar(tab_widget)
+    , WebView::SettingsObserver(Application::settings())
     , m_tab_widget(tab_widget)
 {
     setMouseTracking(true);
@@ -922,6 +945,196 @@ TabBar::TabBar(TabWidget* tab_widget)
         ensure_tab_visible(index);
         update_tab_button_geometry();
     });
+}
+
+void TabBar::nerd_mode_changed()
+{
+    update_nerd_mode_state();
+}
+
+void TabBar::config_variable_changed(WebView::ConfigVariableID variable)
+{
+    if (variable != WebView::ConfigVariableID::NerdModeShowTabBadges)
+        return;
+    m_nerd_badges.clear();
+    refresh_nerd_badges();
+    update();
+}
+
+// NB: Nerd Mode wants each tab's figures for as long as the strip is shown: for its marks, its tooltips and its context
+//     menu, which is why the badges setting leaves the interest alone. Turned off, nothing is asked for or kept.
+void TabBar::update_nerd_mode_state()
+{
+    auto* window = as_if<BrowserWindow>(this->window());
+    if (!Application::settings().nerd_mode() || !window) {
+        m_nerd_interest.reset();
+        if (!m_nerd_badges.is_empty()) {
+            m_nerd_badges.clear();
+            update();
+        }
+        return;
+    }
+    // NB: The coordinator exists only once a surface uses Nerd Mode, so it is not reached before then.
+    if (!m_is_connected_to_nerd_telemetry) {
+        m_is_connected_to_nerd_telemetry = true;
+        // NB: The window's tabs are sampled in one burst a tick, and the window hears of it once, so the strip repaints
+        //     once for all of its tabs.
+        connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_stats_changed, this, [this](BrowserWindow* changed_window) {
+            if (changed_window && static_cast<QWidget*>(changed_window) == this->window())
+                refresh_nerd_badges();
+        });
+    }
+    // NB: Copy Tab Diagnostics and the tooltip show the visible tabs' timing, DOM and frame figures as well, which only
+    //     visible views are asked for (and the renderer's only while the setting collects them).
+    if (!m_nerd_interest.is_held())
+        m_nerd_interest = NerdTelemetry::the().register_window_interest(*window, WebView::NerdStatsDemand::TabStats | WebView::NerdStatsDemand::Navigation | WebView::NerdStatsDemand::Renderer | WebView::NerdStatsDemand::Compositor);
+    m_nerd_interest.set_active(isVisible());
+    refresh_nerd_badges();
+}
+
+bool TabBar::shows_nerd_badges() const
+{
+    return m_nerd_interest.is_held() && Application::settings().config_variable_as_bool(WebView::ConfigVariableID::NerdModeShowTabBadges);
+}
+
+void TabBar::refresh_nerd_badges()
+{
+    if (!m_tab_widget || !shows_nerd_badges()) {
+        if (!m_nerd_badges.is_empty()) {
+            m_nerd_badges.clear();
+            update();
+        }
+        return;
+    }
+
+    auto to_qstring = [](Optional<String> const& text) -> Optional<QString> {
+        if (!text.has_value())
+            return {};
+        return qstring_from_ak_string(*text);
+    };
+    HashMap<Tab const*, NerdBadge> badges;
+    for (int index = 0; index < count(); ++index) {
+        auto* tab = m_tab_widget->tab(index);
+        if (!tab)
+            continue;
+        // NB: The snapshot of a tab that has not loaded is taken from what it shows meanwhile, so it stays unloaded.
+        auto snapshot = NerdTelemetry::snapshot_for(*tab);
+        badges.set(tab, NerdBadge {
+                            .pill_text = to_qstring(nerd_memory_pill_text(snapshot)),
+                            .stat_text = to_qstring(nerd_vertical_tab_stat_text(snapshot, false)),
+                            .stat_text_with_cpu = to_qstring(nerd_vertical_tab_stat_text(snapshot, true)),
+                            .micro_label = to_qstring(nerd_pinned_micro_label(snapshot)),
+                            .pressure = snapshot.is_live() ? snapshot.pressure : WebView::PressureLevel::Normal,
+                        });
+    }
+
+    auto changed = badges.size() != m_nerd_badges.size();
+    for (auto const& it : badges) {
+        if (changed)
+            break;
+        auto previous = m_nerd_badges.get(it.key);
+        changed = !previous.has_value() || *previous != it.value;
+    }
+    if (!changed)
+        return;
+    m_nerd_badges = AK::move(badges);
+    update();
+}
+
+TabNerdPlacement TabBar::nerd_placement_of(int index, bool is_pinned_tile) const
+{
+    switch (tab_layout()) {
+    case TabLayout::Horizontal:
+        return index < pinned_tab_count() ? TabNerdPlacement::HorizontalPinned : TabNerdPlacement::HorizontalTab;
+    case TabLayout::VerticalCollapsed:
+        return TabNerdPlacement::Rail;
+    case TabLayout::VerticalExpanded:
+        return is_pinned_tile ? TabNerdPlacement::SidebarPinnedTile : TabNerdPlacement::SidebarRow;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static QColor composited(QColor const& top, QColor const& bottom)
+{
+    auto alpha = top.alphaF();
+    auto mix = [&](float a, float b) { return (a * alpha) + (b * (1 - alpha)); };
+    return QColor::fromRgbF(mix(top.redF(), bottom.redF()), mix(top.greenF(), bottom.greenF()), mix(top.blueF(), bottom.blueF()));
+}
+
+// The color a tab's mark sits on, against which its colors keep their contrast: the strip or the sidebar, with the hover
+// fill or the selected tab's surface over it. A private window's chrome palette gives its own colors.
+QColor TabBar::nerd_tab_surface(int, bool is_hovered, qreal selection) const
+{
+    auto palette = Theme::chrome_palette(*this);
+    auto is_vertical = tab_layout() != TabLayout::Horizontal;
+    auto surface = is_vertical ? ChromeStyle::chrome_sidebar_background(palette) : ChromeStyle::chrome_tab_strip_background(palette);
+    if (selection >= 0.5) {
+        if (!is_vertical)
+            return composited(ChromeStyle::chrome_active_tab_surface(palette), surface);
+        if (Theme::is_dark(palette))
+            return composited(QColor(255, 255, 255, 38), surface);
+        return composited(Theme::chrome(palette).toolbar, surface);
+    }
+    if (is_hovered)
+        return composited(is_vertical ? vertical_tab_hover_surface(palette, 1.0) : horizontal_tab_hover_surface(palette, 1.0), surface);
+    return surface;
+}
+
+void TabBar::paint_nerd_pressure_mark(QPainter& painter, TabNerdIndicatorKind kind, WebView::PressureLevel pressure, QRectF const& shape_rect, QColor const& surface) const
+{
+    auto color = nerd_pressure_color(pressure, surface, NerdInk::Mark);
+    if (!color.has_value())
+        return;
+    static constexpr qreal mark_thickness = 2;
+    static constexpr qreal dot_diameter = 4;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(*color);
+    switch (kind) {
+    case TabNerdIndicatorKind::TopPressureBar:
+    case TabNerdIndicatorKind::BottomPressureHairline: {
+        // NB: The bar keeps clear of the tab's rounded corners, as the accent bar of a shown split pair does.
+        auto inset = min<qreal>(HORIZONTAL_SELECTED_TAB_RADIUS, shape_rect.width() / 4);
+        auto top = kind == TabNerdIndicatorKind::TopPressureBar ? shape_rect.top() : shape_rect.bottom() - mark_thickness - 2;
+        painter.drawRoundedRect(QRectF { shape_rect.left() + inset, top, max<qreal>(0, shape_rect.width() - (2 * inset)), mark_thickness }, 1, 1);
+        break;
+    }
+    case TabNerdIndicatorKind::CornerPressureDot: {
+        // NB: The favicon's other corners hold the close button, the speaker, the microphone and the attention dot.
+        auto icon_center = shape_rect.center();
+        QPointF center { qRound(icon_center.x()) + (TAB_ICON_SIZE / 2.0) + 1, qRound(icon_center.y()) - (TAB_ICON_SIZE / 2.0) - 1 };
+        painter.setBrush(surface);
+        painter.drawEllipse(center, (dot_diameter / 2) + 1, (dot_diameter / 2) + 1);
+        painter.setBrush(*color);
+        painter.drawEllipse(center, dot_diameter / 2, dot_diameter / 2);
+        break;
+    }
+    default:
+        break;
+    }
+    painter.restore();
+}
+
+Optional<ToolTipContent> TabBar::nerd_tooltip_at(int index) const
+{
+    auto* tab = m_tab_widget ? m_tab_widget->tab(index) : nullptr;
+    if (!tab)
+        return {};
+    // NB: A tab that has not loaded is described from what it shows meanwhile. Hovering it never loads it.
+    auto tooltip = tab_nerd_tooltip(NerdTelemetry::snapshot_for(*tab));
+    QStringList header;
+    for (auto const& line : tooltip.header)
+        header.append(qstring_from_ak_string(line));
+    QList<ToolTipRow> rows;
+    for (auto const& row : tooltip.rows)
+        rows.append({ .label = qstring_from_ak_string(row.label), .value = qstring_from_ak_string(row.value) });
+    return ToolTipContent {
+        .text = header.join(QLatin1Char('\n')),
+        .rect = visual_tab_rect(index),
+        .rows = AK::move(rows),
+        .accessible_text = qstring_from_ak_string(tab_nerd_tooltip_accessible_text(tooltip)),
+    };
 }
 
 void TabBar::set_available_width(int width)
@@ -1126,12 +1339,26 @@ void TabBar::tabInserted(int index)
 {
     QTabBar::tabInserted(index);
     update_microphone_indicators();
+    refresh_nerd_badges_soon();
 }
 
 void TabBar::tabRemoved(int index)
 {
     QTabBar::tabRemoved(index);
     update_microphone_indicators();
+    refresh_nerd_badges_soon();
+}
+
+// NB: The tab bar hears of a tab before the page area holds it, so its mark is taken once both do.
+void TabBar::refresh_nerd_badges_soon()
+{
+    if (!m_nerd_interest.is_held() || m_nerd_badges_refresh_pending)
+        return;
+    m_nerd_badges_refresh_pending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_nerd_badges_refresh_pending = false;
+        refresh_nerd_badges();
+    });
 }
 
 void TabBar::tabLayoutChange()
@@ -1154,6 +1381,10 @@ bool TabBar::event(QEvent* event)
     if (event->type() == QEvent::Show)
         update_loading_ring_animation();
 
+    // NB: A hidden strip, as in full screen, shows no figures and asks for none.
+    if (event->type() == QEvent::Show || event->type() == QEvent::Hide)
+        update_nerd_mode_state();
+
     return QTabBar::event(event);
 }
 
@@ -1165,17 +1396,23 @@ Optional<ToolTipContent> TabBar::tooltip_at(QPoint position) const
 
     auto* tab = m_tab_widget ? m_tab_widget->tab(hovered_tab) : nullptr;
 
+    // In Nerd Mode every tab has a tooltip, with its figures, whether its title fits or not.
+    if (tab && m_nerd_interest.is_held()) {
+        if (auto content = nerd_tooltip_at(hovered_tab); content.has_value())
+            return content;
+    }
+
     // A title too long for its tab shows in full, with the site, in a tooltip.
     if (tab && m_tabs_with_cut_titles.contains(tab)) {
         auto text = tabText(hovered_tab);
         // A URL without a host (about:blank, e.g.) has no site to show.
         if (auto url = tab->url(); url.host().has_value() && !url.serialized_host().is_empty())
             text = qformatted("{}\n{}", ak_string_from_qstring(text), url.serialized_host());
-        return ToolTipContent { .text = AK::move(text), .rect = visual_tab_rect(hovered_tab) };
+        return ToolTipContent { .text = AK::move(text), .rect = visual_tab_rect(hovered_tab), .rows = {}, .accessible_text = {} };
     }
 
     if (auto text = tabToolTip(hovered_tab); !text.isEmpty())
-        return ToolTipContent { .text = AK::move(text), .rect = {} };
+        return ToolTipContent { .text = AK::move(text), .rect = {}, .rows = {}, .accessible_text = {} };
     return {};
 }
 
@@ -1215,6 +1452,24 @@ void TabBar::paintEvent(QPaintEvent*)
     // In an inactive window, the tabs' titles drop to the muted color.
     auto const& chrome = Theme::chrome(*this);
     auto tab_text_color = ChromeStyle::window_activity(*this) == ChromeStyle::WindowActivity::Inactive ? chrome.muted : chrome.text;
+
+    // Nerd Mode's marks are read from each tab's last sample, so painting takes no samples of its own. Their figures are
+    // tabular, and each pill or stat keeps the room of its widest form, so no title moves as the figures change.
+    auto shows_nerd = shows_nerd_badges();
+    if (shows_nerd) {
+        auto nerd_font = title_font;
+        if (auto point_size = title_font.pointSizeF(); point_size > 0)
+            nerd_font.setPointSizeF(clamp(point_size - 1, NERD_FONT_MINIMUM_POINT_SIZE, NERD_FONT_MAXIMUM_POINT_SIZE));
+        nerd_font.setFeature("tnum", 1);
+        if (m_nerd_font != nerd_font || m_nerd_pill_reserved_width == 0) {
+            m_nerd_font = nerd_font;
+            QFontMetrics metrics(nerd_font);
+            m_nerd_pill_reserved_width = nerd_memory_pill_reserved_width(metrics) + (2 * NERD_PILL_HORIZONTAL_PADDING);
+            m_nerd_stat_reserved_width = nerd_vertical_tab_stat_reserved_width(metrics);
+        }
+    }
+    auto nerd_title_opacity = is_vertical && m_tab_widget ? m_tab_widget->vertical_tab_title_opacity() : 1.0;
+    auto* current_tab = m_tab_widget ? m_tab_widget->tab(currentIndex()) : nullptr;
 
     if (auto rect = closing_tab_rect(); !rect.isEmpty()) {
         painter.save();
@@ -1370,6 +1625,54 @@ void TabBar::paintEvent(QPaintEvent*)
 
         auto icon = tabIcon(index);
         auto* tab_for_index = m_tab_widget ? m_tab_widget->tab(index) : nullptr;
+
+        TabNerdIndicator nerd_indicator;
+        NerdBadge nerd_badge;
+        QColor nerd_surface;
+        TabNerdIndicatorInput nerd_indicator_input;
+        if (shows_nerd && tab_for_index) {
+            if (auto badge = m_nerd_badges.get(tab_for_index); badge.has_value())
+                nerd_badge = badge.release_value();
+            // NB: The width is the tab's place in the layout, not its size as it animates, so a mark never flickers.
+            nerd_indicator_input = {
+                .placement = nerd_placement_of(index, is_pinned_tile),
+                .tab_width = visual_tab_rect(index).width(),
+                .is_selected = is_selected,
+                .is_hovered = is_hovered,
+                .has_top_accent = split_pair && !is_vertical && split_pair->contains(current_tab),
+                .pressure = nerd_badge.pressure,
+            };
+            nerd_indicator = tab_nerd_indicator(nerd_indicator_input);
+            nerd_surface = nerd_tab_surface(index, is_hovered, selection);
+            if (nerd_indicator.kind == TabNerdIndicatorKind::TopPressureBar || nerd_indicator.kind == TabNerdIndicatorKind::BottomPressureHairline)
+                paint_nerd_pressure_mark(painter, nerd_indicator.kind, nerd_badge.pressure, horizontal_body_rect, nerd_surface);
+        }
+        // The pinned tile's micro-label sits in its bottom right corner, over a backing of the tile's own color.
+        auto paint_nerd_micro_label = [&] {
+            if (nerd_indicator.kind != TabNerdIndicatorKind::MicroLabel || !nerd_badge.micro_label.has_value())
+                return;
+            auto label_font = m_nerd_font;
+            if (auto point_size = label_font.pointSizeF(); point_size > 0)
+                label_font.setPointSizeF(max<qreal>(8, point_size - 1.5));
+            QFontMetrics metrics(label_font);
+            auto text_width = metrics.horizontalAdvance(*nerd_badge.micro_label);
+            QRectF label_rect {
+                shape_rect.right() - NERD_MICRO_LABEL_INSET - text_width - 2,
+                shape_rect.bottom() - NERD_MICRO_LABEL_INSET - metrics.height(),
+                static_cast<qreal>(text_width + 4),
+                static_cast<qreal>(metrics.height()),
+            };
+            painter.save();
+            painter.setOpacity(nerd_title_opacity * (1.0 - region.collapsedness));
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(nerd_surface);
+            painter.drawRoundedRect(label_rect, 2, 2);
+            painter.setFont(label_font);
+            auto ink = nerd_pressure_color(nerd_badge.pressure, nerd_surface, NerdInk::Text).value_or(nerd_muted_text_color(tab_text_color, nerd_surface));
+            painter.setPen(ink);
+            painter.drawText(label_rect, Qt::AlignCenter, *nerd_badge.micro_label);
+            painter.restore();
+        };
         auto needs_attention = tab_for_index && tab_for_index->needs_attention() && !is_selected;
         auto favicon_shrink = tab_for_index ? tab_for_index->loading_favicon_shrink() : 0;
         auto favicon_opacity = tab_for_index && !tab_for_index->is_loaded() ? UNLOADED_TAB_FAVICON_OPACITY : 1.0;
@@ -1426,8 +1729,10 @@ void TabBar::paintEvent(QPaintEvent*)
                 tabs_with_cut_titles.set(tab);
 
             // The speaker and the microphone take the favicon's place on a pinned tile.
-            if (is_pinned_tile && (tab_audio_button(index) || microphone_indicator(index)))
+            if (is_pinned_tile && (tab_audio_button(index) || microphone_indicator(index))) {
+                paint_nerd_micro_label();
                 continue;
+            }
 
             auto icon_center = shape_rect.center();
             QRect icon_rect {
@@ -1437,6 +1742,9 @@ void TabBar::paintEvent(QPaintEvent*)
                 TAB_ICON_SIZE,
             };
             paint_icon(icon_rect);
+            paint_nerd_micro_label();
+            if (nerd_indicator.kind == TabNerdIndicatorKind::CornerPressureDot)
+                paint_nerd_pressure_mark(painter, nerd_indicator.kind, nerd_badge.pressure, shape_rect, nerd_surface);
             continue;
         }
 
@@ -1456,9 +1764,12 @@ void TabBar::paintEvent(QPaintEvent*)
                 contents_rect.setRight(min(contents_rect.right(), indicator->geometry().left() - TAB_CONTENT_BUTTON_GAP));
         }
         // NB: A horizontal tab keeps its close button's slot whether the button shows or not, so that the title ends at
-        //     the same place either way.
+        //     the same place either way. A sidebar row keeps it while the sidebar opens or closes, so that its title and
+        //     its stat fade where they are.
         if (auto* right_button = tab_close_button(index)) {
-            auto keeps_slot = !is_vertical && horizontal_tab_has_room_for_favicon_before(right_button->x(), contents_rect.left());
+            auto keeps_slot = is_vertical
+                ? sidebar_row_close_button_holds_slot(*right_button, contents_rect.left(), m_tab_widget && m_tab_widget->vertical_tabs_are_toggling())
+                : horizontal_tab_has_room_for_favicon_before(right_button->x(), contents_rect.left());
             if (right_button->isVisible() || keeps_slot)
                 contents_rect.setRight(min(contents_rect.right(), right_button->geometry().left() - TAB_CONTENT_BUTTON_GAP));
         }
@@ -1500,6 +1811,44 @@ void TabBar::paintEvent(QPaintEvent*)
         };
         paint_icon(icon_rect);
         contents_rect.setLeft(icon_rect.right() + HORIZONTAL_TAB_CONTENT_GAP);
+
+        // The memory pill, or a sidebar row's stat, sits after the title, before the tab's buttons. Its room is kept at
+        // the width of its widest form, and the title ends before it.
+        if (tab_nerd_indicator_reserves_room(nerd_indicator.kind)) {
+            auto is_pill = nerd_indicator.kind == TabNerdIndicatorKind::MemoryPill;
+            auto reserved_width = is_pill ? m_nerd_pill_reserved_width : m_nerd_stat_reserved_width;
+            if (contents_rect.width() - reserved_width - NERD_INDICATOR_GAP >= NERD_MINIMUM_TITLE_WIDTH) {
+                QRect slot { contents_rect.right() + 1 - reserved_width, contents_rect.top(), reserved_width, contents_rect.height() };
+                contents_rect.setRight(slot.left() - NERD_INDICATOR_GAP - 1);
+                auto const& text = is_pill ? nerd_badge.pill_text : (nerd_indicator.with_cpu ? nerd_badge.stat_text_with_cpu : nerd_badge.stat_text);
+                if (text.has_value() && !text->isEmpty()) {
+                    painter.save();
+                    painter.setFont(m_nerd_font);
+                    // NB: Like the title, the stat fades out as the sidebar starts to collapse.
+                    painter.setOpacity(nerd_title_opacity);
+                    auto background = nerd_surface;
+                    if (is_pill) {
+                        auto pill_height = QFontMetrics(m_nerd_font).height() + (2 * NERD_PILL_VERTICAL_PADDING);
+                        QRectF pill { QPointF(slot.left(), slot.top() + ((slot.height() - pill_height) / 2.0)), QSizeF(slot.width(), pill_height) };
+                        auto fill = tab_text_color;
+                        fill.setAlphaF(NERD_PILL_FILL_OPACITY);
+                        background = composited(fill, nerd_surface);
+                        painter.setPen(Qt::NoPen);
+                        painter.setBrush(background);
+                        painter.drawRoundedRect(pill, NERD_PILL_RADIUS, NERD_PILL_RADIUS);
+                    }
+                    // NB: Warm and high pressure tint the figures. The tooltip says what the tint means.
+                    auto ink = nerd_pressure_color(nerd_badge.pressure, background, NerdInk::Text).value_or(nerd_muted_text_color(tab_text_color, background));
+                    painter.setPen(ink);
+                    painter.drawText(slot, (is_pill ? Qt::AlignHCenter : Qt::AlignRight) | Qt::AlignVCenter, *text);
+                    painter.restore();
+                }
+            } else if (is_pill) {
+                // NB: The tab's buttons and favicon left the pill too little room, so its pressure shows as a bar instead.
+                if (auto fallback = tab_nerd_pill_fallback(nerd_indicator_input); fallback != TabNerdIndicatorKind::None)
+                    paint_nerd_pressure_mark(painter, fallback, nerd_badge.pressure, horizontal_body_rect, nerd_surface);
+            }
+        }
 
         auto title = tabText(index);
         auto paint_title = [&] {
@@ -2411,6 +2760,9 @@ void TabBar::did_replace_tab(Tab const& old_tab, Tab& new_tab)
     move_entry(m_layout_animation_start_end_rooms);
     if (m_opening_tabs.remove(&old_tab))
         m_opening_tabs.set(&new_tab);
+    // NB: A discarded tab's stand-in shows "Zz" until it is selected, so its mark is taken anew.
+    m_nerd_badges.remove(&old_tab);
+    refresh_nerd_badges_soon();
 }
 
 void TabBar::prepare_for_tab_removal(int index)
@@ -3386,22 +3738,24 @@ void TabBar::update_tab_button_geometry()
             return;
 
         // The close button's circle shares its center with the round end of the card it sits in. The speaker sits
-        // before the close button while it shows, and in its place otherwise. The microphone sits before the speaker
+        // before the close button while it holds its place (it shows, or the sidebar is opening or closing), and in
+        // its place otherwise. The microphone sits before the speaker
         // while it shows, and in the speaker's place otherwise.
         // NB: A QRect's right() is its last column, one short of its right edge.
         auto* close_button = tab_close_button(index);
         auto* speaker = tab_audio_button(index);
+        auto is_toggling = m_tab_widget && m_tab_widget->vertical_tabs_are_toggling();
+        auto icon_left = shape_rect.left() + VERTICAL_TAB_CONTENT_LEADING_INSET;
         auto end_radius = shape_rect.height() / 2;
         auto x = shape_rect.right() + 1 - end_radius - (button_size.width() / 2);
-        if (button != close_button && close_button && close_button->isVisible())
+        if (button != close_button && close_button && index != dragged_index && sidebar_row_close_button_holds_slot(*close_button, icon_left, is_toggling))
             x = close_button->x() - SIDEBAR_ROW_BUTTON_GAP - ((SIDEBAR_ROW_AUDIO_BUTTON_SIZE + button_size.width()) / 2);
         if (button == microphone_indicator(index) && speaker && speaker->isVisible())
             x = speaker->x() - button_size.width();
 
         // The expanded layout is also used at narrow widths during hover expansion. Keep buttons from covering the
         // favicon while the sidebar grows.
-        auto icon_left = shape_rect.left() + VERTICAL_TAB_CONTENT_LEADING_INSET;
-        auto has_room_for_icon = x - 6 >= icon_left + TAB_ICON_SIZE;
+        auto has_room_for_icon = x - SIDEBAR_ROW_BUTTON_FAVICON_ROOM >= icon_left + TAB_ICON_SIZE;
 
         // NB: Move a button before showing it. Shown where it was, under the pointer, it would take a hover that it
         //     keeps at its new place until the pointer moves.
@@ -3414,7 +3768,6 @@ void TabBar::update_tab_button_geometry()
         }
 
         // NB: Every row shows its close button, but for while the sidebar opens or closes, as the titles fade.
-        auto is_toggling = m_tab_widget && m_tab_widget->vertical_tabs_are_toggling();
         auto should_be_visible = index != dragged_index && has_room_for_icon && (button != close_button || !is_toggling);
         if (button->isVisible() != should_be_visible) {
             button->setVisible(should_be_visible);
@@ -3553,6 +3906,8 @@ TabWidget::TabWidget(WebView::IsPrivate is_private, QWidget* parent)
 
     m_toolbar = new WindowToolbar(is_private, this);
     m_toolbar->installEventFilter(this);
+    // The field's row at the bottom has a place in the page column or the sidebar, and its old place is given back.
+    connect(m_toolbar, &WindowToolbar::field_position_changed, this, [this] { rebuild_layout(); });
     m_page_splitter = new QSplitter(Qt::Horizontal, this);
     m_page_splitter->setChildrenCollapsible(false);
     m_page_splitter->setOpaqueResize(false);
@@ -5204,7 +5559,14 @@ void TabWidget::rebuild_layout()
     // NB: In the sidebar, the address field floats in a panel of the window's own.
     if (focus_widget && focus_widget->window() != window())
         focus_widget = nullptr;
+    // NB: The address field's slot may move to another parent, which hides the field for a moment. Its editing session
+    //     is parked meanwhile, so that it keeps its text, selection and suggestions rather than ending.
+    auto parked_field_editing = m_toolbar->park_field_editing();
     ScopeGuard restore_focus = [&] {
+        if (parked_field_editing) {
+            m_toolbar->resume_field_editing();
+            return;
+        }
         if (!focus_widget)
             return;
         auto restore = [focus_widget = focus_widget] {
@@ -5239,6 +5601,7 @@ void TabWidget::rebuild_layout()
     m_vertical_tabs_expanded_width = clamp(m_vertical_tabs_expanded_width, minimum_vertical_tabs_expanded_width(), VERTICAL_TABS_MAX_EXPANDED_WIDTH);
     update_toolbar_window_controls_visibility();
     m_toolbar->set_arrangement(toolbar_is_in_sidebar() ? ToolbarArrangement::Sidebar : ToolbarArrangement::Row, window_controls_are_on_left(), SIDEBAR_CONTENT_INSET - vertical_tabs_side_margin(true));
+    m_toolbar->set_bottom_field_row_in_sidebar(bottom_field_row_is_in_sidebar());
     place_all_tabs_and_sidebar_toggle();
 
     if (m_tab_bar->tab_layout() != TabLayout::Horizontal) {
@@ -5298,6 +5661,15 @@ void TabWidget::rebuild_layout()
     place_toolbar_sidebar_buttons();
     m_main_layout->activate();
     place_toolbar_over_page_column();
+
+    // NB: The page column, with the telemetry strip's row in it, moves to another parent when the tabs move to the side.
+    //     Where a new tab's page has not painted yet, the window was seen to keep the strip's old pixels above the strip
+    //     in its new place. So the row, and once the layout settled the whole window, paint again.
+    m_toolbar->performance_monitor_row().update();
+    QTimer::singleShot(0, this, [this] {
+        if (auto* top_level = window())
+            top_level->update();
+    });
 }
 
 void TabWidget::rebuild_layout_for_horizontal_tabs()
@@ -5755,8 +6127,11 @@ void TabWidget::rebuild_layout_for_vertical_tabs()
     m_vertical_tab_bar_column_layout->addWidget(m_new_tab_button, 0, vertical_tabs_are_on_right() ? Qt::AlignRight : Qt::AlignLeft);
     m_vertical_tab_bar_column_layout->addStretch(1);
 
-    // The toolbar's other buttons sit at the bottom of the sidebar that holds it.
+    // The toolbar's other buttons sit at the bottom of the sidebar that holds it, with the address field just above them
+    // when it is at the bottom.
     if (m_vertical_tabs_expanded && toolbar_is_in_sidebar() && !toggle_moves_toolbar()) {
+        if (bottom_field_row_is_in_sidebar())
+            m_vertical_tab_bar_column_layout->addWidget(&m_toolbar->bottom_field_row());
         m_vertical_tab_bar_column_layout->addWidget(&m_toolbar->sidebar_footer());
     } else if (sidebar_toggle_stays_in_corner()) {
         auto footer_height = WindowToolbar::sidebar_footer_height() * (vertical_tabs_effectively_expanded() ? 1 : 2);
@@ -5839,7 +6214,8 @@ void TabWidget::rebuild_page_column()
 }
 
 // The notification bars and then the bookmarks bar head the page, unless the bookmarks bar only shows over the page
-// while the pointer is near the toolbar. The tab performance monitor's row ends the column.
+// while the pointer is near the toolbar. The tab performance monitor's row comes after the page, and then the address
+// field's row while the field is at the bottom, so the monitor sits directly above the field.
 void TabWidget::add_page_to_page_column()
 {
     m_page_column_layout->addWidget(m_notification_bar_column);
@@ -5847,6 +6223,14 @@ void TabWidget::add_page_to_page_column()
         m_page_column_layout->addWidget(m_bookmarks_bar);
     m_page_column_layout->addWidget(m_page_splitter, 1);
     m_page_column_layout->addWidget(&m_toolbar->performance_monitor_row());
+    if (m_toolbar->address_bar_position() == WebView::AddressBarPosition::Bottom && !bottom_field_row_is_in_sidebar())
+        m_page_column_layout->addWidget(&m_toolbar->bottom_field_row());
+}
+
+bool TabWidget::bottom_field_row_is_in_sidebar() const
+{
+    return m_toolbar->address_bar_position() == WebView::AddressBarPosition::Bottom
+        && m_tab_bar->tab_layout() != TabLayout::Horizontal && m_vertical_tabs_expanded && toolbar_is_in_sidebar() && !toggle_moves_toolbar();
 }
 
 void TabWidget::update_bookmarks_bar_visibility()

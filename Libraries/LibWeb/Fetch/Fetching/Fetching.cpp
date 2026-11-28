@@ -3073,7 +3073,7 @@ NonnullRefPtr<Engine::WholeBodyTransport> create_whole_body_transport(Engine::Fe
     return transport;
 }
 
-GC::Ptr<Infrastructure::Body> adopt_navigation_response_body(JS::Realm& realm, Infrastructure::Response& response, Optional<Utf16String> const& request_server_top_level_site, Requests::RequestTransferLeaseKey transfer_lease, RefPtr<Infrastructure::FetchTimingInfo> timing_info, GC::Ref<GC::Function<void(Optional<StringView> error)>> on_network_settled)
+GC::Ptr<Infrastructure::Body> adopt_navigation_response_body(JS::Realm& realm, Infrastructure::Response& response, Optional<Utf16String> const& request_server_top_level_site, Requests::RequestTransferLeaseKey transfer_lease, RefPtr<Infrastructure::FetchTimingInfo> timing_info, GC::Ref<GC::Function<void(Optional<StringView> error)>> on_network_settled, RefPtr<Infrastructure::NavigationNetworkDetails> network_details)
 {
     if (!ResourceLoader::is_initialized())
         return {};
@@ -3128,8 +3128,15 @@ GC::Ptr<Infrastructure::Body> adopt_navigation_response_body(JS::Realm& realm, I
     };
 
     auto cross_origin_isolated_capability = Bindings::principal_host_defined_environment_settings_object(realm).cross_origin_isolated_capability();
+    // NB: RequestServer sends the adopter the response's headers again, preceded by what it read of their connection.
+    auto weak_request = request->make_weak_ptr<Requests::Request>();
     request->set_unbuffered_request_callbacks(
-        [](NonnullRefPtr<HTTP::HeaderList>, Optional<u32>, Optional<String> const&, Requests::CacheState) { },
+        [network_details, weak_request](NonnullRefPtr<HTTP::HeaderList>, Optional<u32>, Optional<String> const&, Requests::CacheState) {
+            if (!network_details)
+                return;
+            if (auto request = weak_request.strong_ref(); request && request->connection_info().has_value())
+                network_details->did_receive_connection_info(*request->connection_info());
+        },
         [body_pump, is_stop_requested](Requests::ResponseData data) {
             if (is_stop_requested())
                 return;
@@ -3138,13 +3145,15 @@ GC::Ptr<Infrastructure::Body> adopt_navigation_response_body(JS::Realm& realm, I
         [body_pump](Core::ImmutableBytes data) {
             body_pump->set_cached_response_body(move(data));
         },
-        [body_pump, timing_info, cross_origin_isolated_capability, network_settled, is_stop_requested, take_stopped_report](u64, Requests::RequestTimingInfo const& request_timing_info, Optional<Requests::NetworkError> network_error) {
+        [body_pump, timing_info, cross_origin_isolated_capability, network_settled, is_stop_requested, take_stopped_report, network_details](u64 total_size, Requests::RequestTimingInfo const& request_timing_info, Optional<Requests::NetworkError> network_error) {
             // A stop requested after the body ended reports nothing.
             (void)take_stopped_report();
             if (is_stop_requested()) {
                 body_pump->handle_network_teardown(Requests::Request::TeardownReason::Stopped);
                 return;
             }
+            if (network_details)
+                network_details->did_finish(total_size, network_error.has_value() ? Optional<Requests::RequestTimingInfo> {} : Optional<Requests::RequestTimingInfo> { request_timing_info }, network_error.has_value());
             if (network_error.has_value()) {
                 network_settled->function()("Transferred navigation response failed"sv);
                 body_pump->handle_network_error("Transferred navigation response failed"sv);
@@ -3188,6 +3197,8 @@ static Engine::Event::NetworkActivity::RequestStarted network_request_started(Lo
         .referrer_policy = load_request.referrer_policy(),
         .is_navigation_request = load_request.is_navigation_request(),
         .priority = load_request.priority(),
+        .top_level_document_id = request.client_snapshot() ? request.client_snapshot()->top_level_document_id : Optional<HTML::CrossProcessId> {},
+        .is_top_level_navigation_request = request.mode() == Infrastructure::Request::Mode::Navigate && request.destination() == Infrastructure::Request::Destination::Document,
     };
 }
 

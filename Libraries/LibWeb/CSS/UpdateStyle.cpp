@@ -508,7 +508,11 @@ static void update_style(Layout::BegunRead const& read, DOM::Document& document,
     auto const submission_before = timing_counters.style_update_submission_microseconds;
     auto const bridge_before = timing_counters.style_update_bridge_microseconds;
     auto const apply_before = timing_counters.style_update_apply_microseconds;
+    // Set once the update is past the returns of one with nothing to do.
+    bool did_style_work = false;
     ScopeGuard record_style_update_time = [&] {
+        if (did_style_work)
+            document.did_measure_style_update(MonotonicTime::now() - style_update_started_at);
         auto whole = microseconds_since(style_update_started_at);
         auto measured = timing_counters.style_update_submission_microseconds - submission_before
             + timing_counters.style_update_bridge_microseconds - bridge_before
@@ -546,6 +550,7 @@ static void update_style(Layout::BegunRead const& read, DOM::Document& document,
         if (has_no_style_work && !StyleEngineFFI::style_engine_self_check_is_enabled(document.style_computer().style_engine().host()))
             return;
     }
+    did_style_work = !has_no_style_work;
 
     // What publishes by identity below (animations, the elements prepared for style) finds the nodes that connected
     // since the last update under the identities they take here.

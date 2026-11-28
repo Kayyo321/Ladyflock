@@ -9,7 +9,8 @@
 use super::CompositorCore;
 use crate::backing_stores::{StorePublication, StoreResizeOutcome};
 use crate::context_state::ContextState;
-use crate::host::{PendingFrame, PresentScheduling};
+use crate::frame_stats::{FrameStatsPublication, PresentationDetails, PresentedFrameDetails};
+use crate::host::{ContextTimer, PendingFrame, PresentScheduling};
 use crate::presenting::{ContextPresenting, NestedContexts, PresentingEnvironment};
 use crate::raster_host::{FfiRemoteLayerFrame, FrameHandOff, RasterHost, SublayersHandle};
 use crate::remote_layers::{RemoteLayer, ResizeNotice, WindowServerObject};
@@ -22,7 +23,7 @@ use libcompositing_rust::ipc_types::{
     compositor_web_content_client,
 };
 use libcompositing_rust::scrolling::wheel_gesture_identity::TouchpadGestureEnd;
-use libcompositing_rust::time::MonotonicTime;
+use libcompositing_rust::time::{Duration, MonotonicTime};
 use libgfx_rust::{FloatMatrix4x4, FloatRect, IntRect, IntSize};
 use std::cell::RefCell;
 use std::io::Write;
@@ -437,6 +438,8 @@ impl CompositorCore {
         };
         let environment = self.environment(context_id, now, &nested_contexts);
         let mut presenting = presenting.borrow_mut();
+        // NB: Only a collection of frame statistics reads the clock here.
+        let frame_stats_started_at = presenting.frame_stats.is_some().then(std::time::Instant::now);
         let prepared_frame = presenting.prepare_frame(&environment, pending_frame, display_list.as_ref(), frame_inputs);
         if let Some(presentation_id) = bound_presentation
             && let Some(layers) = presenting.take_description_of_layers_to_publish(now)
@@ -460,6 +463,11 @@ impl CompositorCore {
         let Some(prepared_frame) = prepared_frame else {
             return;
         };
+        // A frame that the window server shows every layer of by itself was rastered into the surfaces of its tiles.
+        let rastered_on_gpu = prepared_frame
+            .rendered_surface
+            .as_ref()
+            .map_or(self.gpu.has_gpu, |surface| !surface.gpu_backend_context().is_null());
 
         // A frame without a store still waits for what was drawn into the surfaces that the window server shows above
         // the store, such as a canvas that presented.
@@ -487,6 +495,16 @@ impl CompositorCore {
             sublayers,
         });
         presenting.did_submit_prepared_frame(pending_frame.viewport_rect);
+        if let Some(started_at) = frame_stats_started_at
+            && let Some(frame_stats) = &mut presenting.frame_stats
+        {
+            let elapsed = started_at.elapsed();
+            frame_stats.did_present_frame(PresentedFrameDetails {
+                frame_time: Duration::from_nanoseconds(i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX)),
+                rastered_on_gpu,
+            });
+            self.publish_frame_stats_if_due(context_id, &mut presenting, now);
+        }
         // Handing the frame to the client before its GPU work finishes keeps it ahead of the window server's deadline for
         // the next refresh. A client that reads frames from CPU memory does not wait for that work, so it gets each frame
         // once it is done.
@@ -497,6 +515,55 @@ impl CompositorCore {
         drop(presenting);
         if hands_off_early {
             self.raster.hand_off_once_gpu_work_is_scheduled(token);
+        }
+    }
+
+    /// Sends Nerd Mode the summary of the context's frames, if it collects one, the context is visible and shown by a
+    /// presentation, and the summary was not sent too short a time ago, when a timer sends it later.
+    pub(super) fn publish_frame_stats_if_due(
+        &self,
+        context_id: CompositorContextId,
+        presenting: &mut ContextPresenting,
+        now: MonotonicTime,
+    ) {
+        let Some(context) = self.context_if_present(context_id) else {
+            return;
+        };
+        let presentation_id = {
+            let context = context.borrow();
+            if context.visibility() != ContextVisibility::Visible {
+                return;
+            }
+            let Some(presentation_id) = context.bound_presentation() else {
+                return;
+            };
+            presentation_id
+        };
+        let details = PresentationDetails {
+            shown_in_remote_layer: presenting.shown_in_remote_layer,
+            display_refresh_rate: presenting
+                .display_refresh_rate_is_reported
+                .then_some(presenting.display_refresh_rate),
+        };
+        let Some(frame_stats) = &mut presenting.frame_stats else {
+            return;
+        };
+        match frame_stats.take_stats_to_publish(now, details) {
+            FrameStatsPublication::Nothing => {}
+            FrameStatsPublication::After(delay) => {
+                self.host
+                    .set_timer(context_id, ContextTimer::FrameStatsPublication, delay);
+            }
+            FrameStatsPublication::Now(stats) => {
+                self.host.post_to_presentation(
+                    presentation_id,
+                    compositor_presentation_client::messages::DidUpdateCompositorFrameStats {
+                        context_id,
+                        collection_id: frame_stats.collection_id(),
+                        stats,
+                    },
+                );
+            }
         }
     }
 

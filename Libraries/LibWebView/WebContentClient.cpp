@@ -678,6 +678,7 @@ void WebContentClient::replay_compositor_view_state_after_reconnect(Badge<Applic
         Application::the().update_compositor_context_visibility(context_id, view.traversable().system_visibility_state());
         Application::the().update_compositor_context_presents_from_cpu_memory(context_id, view.presents_from_cpu_memory());
         view.update_ui_overlays();
+        view.restart_compositor_frame_stats_after_compositor_reconnect({});
     }
 }
 

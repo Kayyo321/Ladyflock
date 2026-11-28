@@ -41,7 +41,18 @@ struct TestServer {
             move(pair.local), RequestServer::IsPrivate::No, RequestServer::SiteBinding::Unrestricted,
             connections, request_transfer_leases, Optional<HTTP::DiskCache&> {});
 
-        auto message = make<Messages::RequestServerControl::SetPerformanceMonitorEnabled>(true);
+        set_performance_monitor_enabled(true, 1);
+    }
+
+    void set_performance_monitor_enabled(bool enabled, u64 generation)
+    {
+        auto message = make<Messages::RequestServerControl::SetPerformanceMonitorEnabled>(enabled, generation);
+        VERIFY(!MUST(static_cast<RequestServerControlEndpoint::Stub&>(*control_connection).handle(move(message))));
+    }
+
+    void set_network_attribution_epoch(u64 epoch)
+    {
+        auto message = make<Messages::RequestServerControl::SetNetworkAttributionEpoch>(epoch);
         VERIFY(!MUST(static_cast<RequestServerControlEndpoint::Stub&>(*control_connection).handle(move(message))));
     }
 
@@ -125,8 +136,11 @@ struct TestServer {
                 cookie_requests.append(message.template release_nonnull<Messages::RequestServerControlClient::RetrieveHttpCookie>());
                 return;
             }
-            if (message->message_id() == Messages::RequestServerControlClient::NetworkUsage::static_message_id())
-                network_usage.extend(static_cast<Messages::RequestServerControlClient::NetworkUsage&>(*message).take_usage());
+            if (message->message_id() == Messages::RequestServerControlClient::NetworkUsage::static_message_id()) {
+                auto& report = static_cast<Messages::RequestServerControlClient::NetworkUsage&>(*message);
+                report_generations.append(report.generation());
+                network_usage.extend(report.take_usage());
+            }
         });
 
         for (auto const& cookie_request : cookie_requests) {
@@ -144,6 +158,7 @@ struct TestServer {
     OwnPtr<IPC::Transport> remote_transport;
     RefPtr<RequestServer::ConnectionFromClient> connection;
     Vector<Requests::NetworkUsage> network_usage;
+    Vector<u64> report_generations;
 };
 
 // A local HTTP server that answers every request with a body of the given size.
@@ -247,4 +262,47 @@ TEST_CASE(websocket_traffic_is_reported_as_it_crosses_the_socket)
     }
     EXPECT_EQ(downloaded, 2u + 5u);
     EXPECT_EQ(uploaded, 6u + 8u);
+}
+
+TEST_CASE(requests_report_their_bytes_under_the_epoch_they_started_in)
+{
+    TestServer server;
+    HTTPServer http_server(1000);
+
+    server.set_network_attribution_epoch(7);
+    server.start_request(1, http_server.url(), 42);
+    // NB: A later epoch, as when a new top-level load starts, leaves the request that started before it in its own.
+    server.set_network_attribution_epoch(8);
+    server.start_request(2, http_server.url(), 42);
+
+    auto usage = server.wait_for_network_usage(2000, 0);
+    u64 downloaded_in_first_epoch = 0;
+    u64 downloaded_in_second_epoch = 0;
+    for (auto const& entry : usage) {
+        EXPECT_EQ(entry.page_id, 42u);
+        if (entry.attribution_epoch == 7)
+            downloaded_in_first_epoch += entry.download_bytes;
+        else if (entry.attribution_epoch == 8)
+            downloaded_in_second_epoch += entry.download_bytes;
+        else
+            FAIL("Usage was reported under an epoch that no request started in");
+    }
+    EXPECT_EQ(downloaded_in_first_epoch, 1000u);
+    EXPECT_EQ(downloaded_in_second_epoch, 1000u);
+}
+
+TEST_CASE(reports_carry_the_generation_of_the_enable_they_belong_to)
+{
+    TestServer server;
+    HTTPServer http_server(1000);
+
+    // NB: Turning reporting off and on again starts a new generation, which every later report carries.
+    server.set_performance_monitor_enabled(false, 1);
+    server.set_performance_monitor_enabled(true, 2);
+    server.start_request(1, http_server.url(), 42);
+
+    (void)server.wait_for_network_usage(1000, 0);
+    EXPECT(!server.report_generations.is_empty());
+    for (auto generation : server.report_generations)
+        EXPECT_EQ(generation, 2u);
 }

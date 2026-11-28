@@ -5,6 +5,7 @@
  */
 
 #include <LibWebView/URL.h>
+#include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/Motion.h>
@@ -19,6 +20,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QHelpEvent>
 #include <QPainterPath>
 #include <QTimer>
 #include <QVariantAnimation>
@@ -37,11 +39,20 @@ static constexpr int PANE_BAR_CHIP_HEIGHT = 22;
 static constexpr int PANE_BAR_CHIP_RADIUS = 5;
 static constexpr int PANE_BAR_CHIP_PADDING = 8;
 static constexpr int PANE_BAR_ACCENT_HEIGHT = 2;
+// The Nerd Mode label shows only where the site keeps at least this much room beside it.
+static constexpr int PANE_BAR_NERD_MINIMUM_ORIGIN_WIDTH = 96;
 
 static QFont pane_bar_font(QFont font, QFont::Weight weight = QFont::Normal)
 {
     font.setPixelSize(PANE_BAR_TEXT_PIXEL_SIZE);
     font.setWeight(weight);
+    return font;
+}
+
+static QFont pane_bar_nerd_font(QFont font)
+{
+    font = pane_bar_font(AK::move(font));
+    font.setFeature("tnum", 1);
     return font;
 }
 
@@ -220,6 +231,21 @@ PaneBar::PaneBar(Tab& tab)
     connect(&tab, &Tab::loading_changed, this, [this] { page_changed(); });
     connect(&tab, &Tab::url_changed, this, [this] { page_changed(); });
 
+    // NB: The window tells its surfaces once a sample for all its tabs, so both sides' bars repaint together.
+    auto& telemetry = NerdTelemetry::the();
+    connect(&telemetry, &NerdTelemetry::nerd_stats_changed, this, [this](BrowserWindow* window) {
+        if (isVisible() && window && static_cast<QWidget*>(window) == m_tab.window())
+            update_nerd_telemetry();
+    });
+    connect(&telemetry, &NerdTelemetry::nerd_mode_toggled, this, [this](bool) {
+        update_nerd_interest();
+        update_nerd_telemetry();
+    });
+    connect(&tab, &Tab::navigation_stats_changed, this, [this] {
+        if (isVisible())
+            update_nerd_telemetry();
+    });
+
     hide();
 }
 
@@ -295,6 +321,52 @@ void PaneBar::page_changed()
     update();
 }
 
+// The bar asks for the side's figures while it shows in Nerd Mode. A tab's interest counts only while its page shows,
+// which both sides of a shown pair do.
+void PaneBar::update_nerd_interest()
+{
+    auto& telemetry = NerdTelemetry::the();
+    auto active = isVisible() && telemetry.is_enabled();
+    if (active && !m_nerd_interest.is_held()) {
+        m_nerd_interest = telemetry.register_tab_interest(m_tab, WebView::NerdStatsDemand::TabStats | WebView::NerdStatsDemand::Navigation);
+        return;
+    }
+    if (m_nerd_interest.is_held())
+        m_nerd_interest.set_active(active);
+}
+
+void PaneBar::update_nerd_telemetry()
+{
+    Optional<String> label;
+    Optional<String> label_without_pid;
+    String tooltip;
+    if (NerdTelemetry::the().is_enabled()) {
+        // NB: The snapshot never loads a tab, and a side without a renderer shows no figures.
+        auto snapshot = NerdTelemetry::snapshot_for(m_tab);
+        label = nerd_pane_bar_label(snapshot, NerdPaneLabelForm::Full);
+        label_without_pid = nerd_pane_bar_label(snapshot, NerdPaneLabelForm::WithoutPID);
+        if (snapshot.is_live()) {
+            auto logical_size = m_tab.view().size();
+            tooltip = nerd_pane_bar_tooltip(snapshot, nerd_css_size({ logical_size.width(), logical_size.height() }, snapshot.zoom_level));
+        }
+    }
+    if (label == m_nerd_label && label_without_pid == m_nerd_label_without_pid && tooltip == m_nerd_tooltip)
+        return;
+    m_nerd_label = AK::move(label);
+    m_nerd_label_without_pid = AK::move(label_without_pid);
+    m_nerd_tooltip = AK::move(tooltip);
+    // NB: The figures change every sample, so they join the bar's description only while it does not have the focus,
+    //     where a screen reader would read each change out.
+    if (!hasFocus()) {
+        auto description = m_tab.title();
+        if (m_nerd_label.has_value())
+            description = QStringLiteral("%1, %2").arg(description, qstring_from_ak_string(*m_nerd_label));
+        if (accessibleDescription() != description)
+            setAccessibleDescription(description);
+    }
+    update();
+}
+
 void PaneBar::update_loading_timer()
 {
     auto animate = isVisible() && m_tab.is_loading();
@@ -333,9 +405,9 @@ void PaneBar::resizeEvent(QResizeEvent* event)
     layout_buttons();
 }
 
-QRect PaneBar::origin_rect() const
+// Where the buttons and the "1 of 2" label start, in the bar's coordinates before mirroring.
+int PaneBar::buttons_start() const
 {
-    auto left = PANE_BAR_FAVICON_INSET + TAB_ICON_SIZE_FOR_PANE_BAR + PANE_BAR_ITEM_GAP;
     auto right = width();
     for (auto* button : { static_cast<QWidget const*>(m_menu_button), static_cast<QWidget const*>(m_show_other_side_button), static_cast<QWidget const*>(m_pending_chip) }) {
         if (button->isVisible())
@@ -343,6 +415,47 @@ QRect PaneBar::origin_rect() const
     }
     if (m_state == State::Fallback)
         right -= QFontMetrics(pane_bar_font(font())).horizontalAdvance("1 of 2") + PANE_BAR_ITEM_GAP;
+    return right;
+}
+
+// NB: Each form's width is reserved for its widest figures, so the site beside it does not move as they change. The
+//     label gives way first, dropping the PID and then itself, so that the site stays readable.
+// The Nerd Mode label's tooltip has the side's full readout: the pane's size, PID, memory, CPU, frame rate and protocol.
+Optional<ToolTipContent> PaneBar::tooltip_at(QPoint position) const
+{
+    auto placement = nerd_label_placement();
+    if (!placement.has_value() || m_nerd_tooltip.is_empty())
+        return {};
+    auto rect = layoutDirection() == Qt::RightToLeft ? QRect(width() - placement->rect.right() - 1, 0, placement->rect.width(), height()) : placement->rect;
+    if (!rect.contains(position))
+        return {};
+    return ToolTipContent { .text = qstring_from_ak_string(m_nerd_tooltip), .rect = rect, .rows = {}, .accessible_text = {} };
+}
+
+Optional<PaneBar::NerdLabelPlacement> PaneBar::nerd_label_placement() const
+{
+    auto left = PANE_BAR_FAVICON_INSET + TAB_ICON_SIZE_FOR_PANE_BAR + PANE_BAR_ITEM_GAP;
+    auto right = buttons_start() - PANE_BAR_ITEM_GAP;
+    QFontMetrics metrics(pane_bar_nerd_font(font()));
+    auto fits = [&](NerdPaneLabelForm form, Optional<String> const& text) -> Optional<NerdLabelPlacement> {
+        if (!text.has_value())
+            return {};
+        auto width = nerd_pane_bar_label_reserved_width(form, metrics);
+        if (right - width - PANE_BAR_ITEM_GAP - left < PANE_BAR_NERD_MINIMUM_ORIGIN_WIDTH)
+            return {};
+        return NerdLabelPlacement { .rect = { right - width, 0, width, height() }, .text = *text };
+    };
+    if (auto placement = fits(NerdPaneLabelForm::Full, m_nerd_label); placement.has_value())
+        return placement;
+    return fits(NerdPaneLabelForm::WithoutPID, m_nerd_label_without_pid);
+}
+
+QRect PaneBar::origin_rect() const
+{
+    auto left = PANE_BAR_FAVICON_INSET + TAB_ICON_SIZE_FOR_PANE_BAR + PANE_BAR_ITEM_GAP;
+    auto right = buttons_start();
+    if (auto placement = nerd_label_placement(); placement.has_value())
+        right = placement->rect.left() - PANE_BAR_ITEM_GAP;
     return { left, 0, max(0, right - left - PANE_BAR_ITEM_GAP), height() };
 }
 
@@ -459,6 +572,14 @@ void PaneBar::paintEvent(QPaintEvent*)
         painter.drawText(mirrored({ x, 0, available, height() }), Qt::AlignVCenter | Qt::AlignLeft, elided);
     }
 
+    if (auto placement = nerd_label_placement(); placement.has_value()) {
+        auto background = m_toolbar_in_sidebar ? chrome.sidebar : (is_focused_side ? chrome.toolbar : chrome.strip);
+        painter.setFont(pane_bar_nerd_font(font()));
+        painter.setPen(nerd_muted_text_color(chrome.text, background));
+        painter.drawText(mirrored(placement->rect), Qt::AlignVCenter | (rtl ? Qt::AlignLeft : Qt::AlignRight), qstring_from_ak_string(placement->text));
+        painter.setFont(text_font);
+    }
+
     if (m_state == State::Fallback) {
         // "1 of 2" says another side waits behind this one, beside the button that shows it.
         auto label = QStringLiteral("1 of 2");
@@ -496,7 +617,19 @@ void PaneBar::mouseReleaseEvent(QMouseEvent* event)
 bool PaneBar::event(QEvent* event)
 {
     switch (event->type()) {
+    case QEvent::ToolTip: {
+        // NB: PlainTextEventFilter takes these events before the bar sees them, and shows tooltip_at() itself. This is for
+        //     an application without the filter.
+        auto* help_event = static_cast<QHelpEvent*>(event);
+        if (auto content = tooltip_at(help_event->pos()); content.has_value())
+            show_tooltip(help_event->globalPos(), *content, *this, toolTipDuration());
+        else
+            hide_tooltip();
+        return true;
+    }
     case QEvent::Show:
+        update_nerd_interest();
+        update_nerd_telemetry();
         update_loading_timer();
         if (SystemAppearance::prefers_reduced_motion()) {
             m_opacity = 1;
@@ -506,6 +639,7 @@ bool PaneBar::event(QEvent* event)
         }
         break;
     case QEvent::Hide:
+        update_nerd_interest();
         update_loading_timer();
         m_fade_in->stop();
         m_opacity = 1;

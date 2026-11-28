@@ -16,7 +16,10 @@ class SuggestionProvider final : public WebView::OmniboxSuggestionProvider {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    explicit SuggestionProvider(WebView::IsPrivate);
+    // The history scope is asked for anew at each query, as a tab learns its identity from its view.
+    using HistoryScopeProvider = Function<WebView::AutocompleteHistoryScope()>;
+
+    SuggestionProvider(WebView::IsPrivate, HistoryScopeProvider);
     virtual ~SuggestionProvider() override = default;
 
     virtual void query(WebView::AutocompleteQueryID, String, size_t max_suggestions) override;
@@ -25,6 +28,7 @@ public:
 
 private:
     WebView::Autocomplete m_autocomplete;
+    HistoryScopeProvider m_history_scope_provider;
 };
 
 }

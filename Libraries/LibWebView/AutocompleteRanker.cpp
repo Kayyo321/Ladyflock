@@ -230,6 +230,17 @@ Vector<AutocompleteSuggestion> rank_history_suggestions(StringView query, Vector
     auto query_length = Utf8View { query }.length();
     auto query_is_url = location_looks_like_url(query);
 
+    // NB: An origin's row sums what its pages contribute, capped, to rank it. That sum is not the origin's own history,
+    //     so a row shows the figures of the page the history has at its address, kept before the rows are summed.
+    struct HistoryFigures {
+        i64 visit_count { 0 };
+        double decayed_visit_score { 0 };
+    };
+    HashMap<String, HistoryFigures> history_figures;
+    history_figures.ensure_capacity(history_entries.size());
+    for (auto const& entry : history_entries)
+        history_figures.set(entry.url, { entry.visit_count, decayed_score_at(entry.decayed_visit_score, entry.score_updated_at, now, 30.0) });
+
     if (!query_contains_url_suffix(query))
         add_aggregated_origin_entries(folded_query, history_entries, now);
 
@@ -286,6 +297,8 @@ Vector<AutocompleteSuggestion> rank_history_suggestions(StringView query, Vector
             && (!parsed_url.has_value() || !parsed_url->query().has_value())
             && autocomplete_url_can_complete(query, entry.url);
 
+        auto figures = history_figures.get(entry.url);
+
         suggestions.append({
             .source = AutocompleteSuggestionSource::History,
             .text = move(entry.url),
@@ -302,6 +315,8 @@ Vector<AutocompleteSuggestion> rank_history_suggestions(StringView query, Vector
             .is_verbatim = false,
             .can_be_automatically_selected = can_be_automatically_selected,
             .can_be_inline_completed = can_be_inline_completed,
+            .history_visit_count = figures.map([](auto const& it) { return it.visit_count; }),
+            .history_decayed_visit_score = figures.map([](auto const& it) { return it.decayed_visit_score; }),
         });
     }
 

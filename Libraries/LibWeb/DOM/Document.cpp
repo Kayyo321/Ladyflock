@@ -165,6 +165,7 @@
 #include <LibWeb/HTML/HTMLFrameSetElement.h>
 #include <LibWeb/HTML/HTMLHeadElement.h>
 #include <LibWeb/HTML/HTMLHtmlElement.h>
+#include <LibWeb/HTML/HTMLFrameElement.h>
 #include <LibWeb/HTML/HTMLIFrameElement.h>
 #include <LibWeb/HTML/HTMLImageElement.h>
 #include <LibWeb/HTML/HTMLInputElement.h>
@@ -569,6 +570,7 @@ WebIDL::ExceptionOr<GC::Ref<Document>> Document::create_and_initialize(Type type
         document->m_navigation_id = Utf16String::from_utf8(Crypto::generate_random_uuid());
     document->set_load_timing_info(load_timing_info);
     document->m_was_created_via_cross_origin_redirects = navigation_params.response->redirect_taint() != Fetch::Infrastructure::RedirectTaint::SameOrigin;
+    document->m_navigation_network_details = navigation_params.network_details;
     document->m_about_base_url = navigation_params.about_base_url;
     document->set_url(*creation_url);
     document->set_id(navigation_params.document_id.has_value() ? *navigation_params.document_id : browsing_context->page().client().allocate_cross_process_id());
@@ -1031,6 +1033,7 @@ WebIDL::ExceptionOr<void> Document::populate_with_html_head_and_body()
 void Document::visit_edges(Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
+    visitor.visit(m_connected_node_walk_cursor);
     m_style_scope.visit_edges(visitor);
     m_paint_timing_state.visit_edges(visitor);
     m_commit_messages->visit_edges(visitor);
@@ -9639,6 +9642,11 @@ void Document::subtree_was_moved(Badge<DOM::Node>, DOM::Node& subtree, DOM::Node
     if (!subtree.is_connected())
         return;
 
+    // A move connects and disconnects nothing, but it changes where the nodes are in tree order, which a walk counting
+    // the connected nodes may have passed.
+    if (m_connected_node_counter.has_value() && !m_connected_node_counter->walk_is_done)
+        restart_connected_node_walk();
+
     auto& new_root = subtree.root();
     bool moved_ids = false;
     bool named_elements_changed = false;
@@ -11407,6 +11415,163 @@ Vector<Compositing::RustFFI::NodeSlotId> Document::collect_scroll_snap_container
     return snap_containers;
 }
 
+void Document::start_counting_connected_nodes()
+{
+    if (m_connected_node_counter.has_value())
+        return;
+    m_connected_node_counter = ConnectedNodeCounter {};
+    restart_connected_node_walk();
+}
+
+void Document::stop_counting_connected_nodes()
+{
+    m_connected_node_counter.clear();
+    m_connected_node_walk_cursor = nullptr;
+    m_rendering_phase_timings.last_layout_update.clear();
+    m_rendering_phase_timings.last_paint_record.clear();
+}
+
+void Document::restart_connected_node_walk()
+{
+    VERIFY(m_connected_node_counter.has_value());
+    auto& counter = *m_connected_node_counter;
+    // Only a walk that had counted something loses work. The changes after the first one before the next call find
+    // the walk at the start.
+    if (m_connected_node_walk_cursor && m_connected_node_walk_cursor.ptr() != this)
+        counter.walk_was_interrupted = true;
+    counter.counts = { .is_partial = true };
+    counter.walk_is_done = false;
+    m_connected_node_walk_cursor = this;
+}
+
+static bool is_counted_frame_element(Node const& node)
+{
+    return is<HTML::HTMLIFrameElement>(node) || is<HTML::HTMLFrameElement>(node);
+}
+
+static void add_to_connected_node_counts(Document::ConnectedNodeCounts& counts, Node const& node)
+{
+    ++counts.nodes;
+    if (node.is_element()) {
+        ++counts.elements;
+        if (is_counted_frame_element(node))
+            ++counts.frames;
+    }
+}
+
+static void remove_from_connected_node_counts(Document::ConnectedNodeCounts& counts, Node const& node)
+{
+    // NB: A count only falls below zero if a node disconnected that never connected, which would be a bug elsewhere.
+    //     Saturating keeps the readout sane instead of wrapping around.
+    auto decrement = [](u32& value) {
+        if (value > 0)
+            --value;
+    };
+    decrement(counts.nodes);
+    if (node.is_element()) {
+        decrement(counts.elements);
+        if (is_counted_frame_element(node))
+            decrement(counts.frames);
+    }
+}
+
+// The node after `node` in shadow-including preorder: a host's shadow root comes before its children.
+static Node* next_in_shadow_including_preorder(Node& node)
+{
+    if (auto* element = as_if<Element>(node); element && element->shadow_root())
+        return element->shadow_root().ptr();
+    if (auto* first_child = node.first_child())
+        return first_child;
+    for (Node* current = &node; current;) {
+        if (auto* next_sibling = current->next_sibling())
+            return next_sibling;
+        if (auto* shadow_root = as_if<ShadowRoot>(*current)) {
+            auto* host = shadow_root->host();
+            if (!host)
+                return nullptr;
+            if (auto* first_light_child = host->first_child())
+                return first_light_child;
+            current = host;
+            continue;
+        }
+        current = current->parent();
+    }
+    return nullptr;
+}
+
+Document::ConnectedNodeCounts Document::connected_node_counts(size_t walk_budget, Optional<size_t> maximum_walk_budget)
+{
+    VERIFY(m_connected_node_counter.has_value());
+    auto& counter = *m_connected_node_counter;
+    if (counter.walk_is_done)
+        return counter.counts;
+
+    // NB: A budget that a tree changing between every two calls always used up would never see the walk end. Doubling
+    //     it for each call that found its walk thrown away ends the walk once the budget reaches the document's nodes,
+    //     after at most about twice as many nodes counted and thrown away. The maximum keeps any one call bounded
+    //     (NerdMode.md §4.3): a document larger than it whose tree keeps changing reports partial counts instead.
+    if (counter.walk_was_interrupted) {
+        counter.walk_was_interrupted = false;
+        if (counter.interrupted_walks < NumericLimits<u8>::max())
+            ++counter.interrupted_walks;
+    }
+    auto const maximum = max(walk_budget, maximum_walk_budget.value_or(walk_budget));
+    for (u8 i = 0; i < counter.interrupted_walks && walk_budget < maximum; ++i)
+        walk_budget = walk_budget > maximum / 2 ? maximum : walk_budget * 2;
+
+    // NB: Nothing can change the tree while this runs, and anything that changed it since the last call restarted the
+    //     walk, so the cursor is a connected node the walk has yet to count.
+    for (; m_connected_node_walk_cursor && walk_budget > 0; --walk_budget) {
+        auto& node = *m_connected_node_walk_cursor;
+        add_to_connected_node_counts(counter.counts, node);
+        m_connected_node_walk_cursor = next_in_shadow_including_preorder(node);
+    }
+    if (!m_connected_node_walk_cursor) {
+        counter.walk_is_done = true;
+        counter.counts.is_partial = false;
+    }
+    return counter.counts;
+}
+
+void Document::count_node_connectedness_change(Node& node, bool is_connected)
+{
+    auto& counter = *m_connected_node_counter;
+    // The walk may or may not have passed the node, so it starts over and counts what is connected then.
+    if (!counter.walk_is_done) {
+        restart_connected_node_walk();
+        return;
+    }
+    if (is_connected)
+        add_to_connected_node_counts(counter.counts, node);
+    else
+        remove_from_connected_node_counts(counter.counts, node);
+}
+
+u32 Document::active_style_sheet_count() const
+{
+    u32 count = 0;
+    Function<void(CSS::StyleSheetState&)> count_sheet = [&](CSS::StyleSheetState&) { ++count; };
+    for_each_active_css_style_sheet(count_sheet);
+    // NB: The view transition's own style sheet is the browser's, not the page's.
+    if (m_dynamic_view_transition_style_sheet && count > 0)
+        --count;
+    for_each_shadow_root([&](ShadowRoot& shadow_root) {
+        if (shadow_root.is_connected())
+            shadow_root.for_each_active_css_style_sheet(count_sheet);
+    });
+    return count;
+}
+
+u32 Document::running_animation_count() const
+{
+    u32 count = 0;
+    for (auto const& animation : Animations::associated_animations_of(document_animations())) {
+        if (animation.play_state() == Animations::RustFFI::AnimationPlayState::Running)
+            ++count;
+    }
+    return count;
+}
+
 void Document::set_needs_to_record_display_list()
 {
     m_hit_test_items_on_screen = {};
@@ -11444,6 +11609,15 @@ Painting::DisplayListRecording Document::commit_display_list_recording(Layout::B
 
 Optional<Painting::DisplayListRecording> Document::start_recording(Layout::BegunRead const& read, HTML::PaintConfig config, Painting::PaintCommandCacheMode cache_mode, Optional<Compositor::FlightPresentation>&& committed)
 {
+    // Nerd Mode times the part of the recording that runs on this thread while it counts the document.
+    Optional<MonotonicTime> nerd_mode_timing_started_at;
+    if (m_connected_node_counter.has_value()) [[unlikely]]
+        nerd_mode_timing_started_at = MonotonicTime::now();
+    ScopeGuard record_nerd_mode_timing = [&] {
+        if (nerd_mode_timing_started_at.has_value())
+            m_rendering_phase_timings.last_paint_record = MonotonicTime::now() - *nerd_mode_timing_started_at;
+    };
+
     update_highlight_states_if_needed(read);
     Painting::publish_image_map_area_facts_if_needed(read, *this);
     VERIFY(has_committed_viewport_box());
@@ -11485,7 +11659,11 @@ Optional<Painting::DisplayListRecording> Document::start_recording(Layout::Begun
     if (config.should_show_caret_hit_test_debug_overlay)
         overlay_inputs.caret_debug_rect = m_caret_hit_test_debug_rect;
 
-    return Painting::start_rust_display_list_recording(read, *this, visual_context_tree_structural_epoch, surface_clear_color, cache_mode, config, overlay_inputs, move(committed));
+    auto recording = Painting::start_rust_display_list_recording(read, *this, visual_context_tree_structural_epoch, surface_clear_color, cache_mode, config, overlay_inputs, move(committed));
+    // A start that found nothing to record recorded nothing to time.
+    if (!recording.has_value())
+        nerd_mode_timing_started_at.clear();
+    return recording;
 }
 
 void Document::finish_display_list_recording(Layout::BegunRead const& read, Painting::DisplayListRecording const& recording, Painting::HitTestItemsStand hit_test_items_stand)

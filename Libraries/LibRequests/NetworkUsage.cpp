@@ -17,6 +17,7 @@ ErrorOr<void> encode(Encoder& encoder, Requests::NetworkUsage const& usage)
     TRY(encoder.encode(usage.page_id));
     TRY(encoder.encode(usage.download_bytes));
     TRY(encoder.encode(usage.upload_bytes));
+    TRY(encoder.encode(usage.attribution_epoch));
     return {};
 }
 template<>
@@ -26,7 +27,8 @@ ErrorOr<Requests::NetworkUsage> decode(Decoder& decoder)
     auto page_id = TRY(decoder.decode<u64>());
     auto download_bytes = TRY(decoder.decode<u64>());
     auto upload_bytes = TRY(decoder.decode<u64>());
-    return Requests::NetworkUsage { client_id, page_id, download_bytes, upload_bytes };
+    auto attribution_epoch = TRY(decoder.decode<u64>());
+    return Requests::NetworkUsage { client_id, page_id, download_bytes, upload_bytes, attribution_epoch };
 }
 
 }

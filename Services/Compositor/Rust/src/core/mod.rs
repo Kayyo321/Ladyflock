@@ -14,6 +14,7 @@ mod testing;
 mod wheel;
 
 use crate::context_state::{ContextState, ContextUpdateResult, FirstWheelStepRoute};
+use crate::frame_stats::FrameStatsCollection;
 use crate::host::{
     ContextTimer, DisplayTickInputs, DisplayTickResult, Host, PendingFrame, PresentRequest, PresentScheduling,
     PresentationId, Timer, WebContentClientId,
@@ -517,6 +518,7 @@ impl CompositorCore {
             let mut presenting = presenting.borrow_mut();
             presenting.display_id = display_id;
             presenting.display_refresh_rate = refresh_rate;
+            presenting.display_refresh_rate_is_reported = true;
             presenting.pending_present_frame_scheduled()
         };
         if pending_present_frame_scheduled {
@@ -526,6 +528,37 @@ impl CompositorCore {
             .set_maximum_display_refresh_rate(self.maximum_display_refresh_rate());
         // The contexts nested in it that know no display of their own are shown on its display too.
         self.resume_display_ticks_of_contexts_nested_in(context_id, now);
+        self.finish_entry(now);
+    }
+
+    /// Starts a collection of Nerd Mode's frame statistics for the context under `collection_id`, from nothing, or with
+    /// none stops it. A frame of the context is presented once a collection starts, so that a page that presents no
+    /// other frame is described too.
+    pub fn set_frame_stats_collection(
+        &self,
+        context_id: CompositorContextId,
+        collection_id: Option<u64>,
+        now: MonotonicTime,
+    ) {
+        let _entered = self.enter();
+
+        let Some(presenting) = self.presenting_of(context_id) else {
+            return;
+        };
+        if !presenting.borrow().presents_to_client {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "Compositor: Ignoring frame statistics for context {}, which is not a root context",
+                context_id.0
+            );
+            return;
+        }
+        presenting.borrow_mut().frame_stats = collection_id.map(FrameStatsCollection::new);
+        self.host.cancel_timer(context_id, ContextTimer::FrameStatsPublication);
+        if collection_id.is_some() {
+            self.present_current_frame(context_id, now);
+        }
         self.finish_entry(now);
     }
 
@@ -904,6 +937,15 @@ impl CompositorCore {
                         &libcompositing_rust::display_list::replay::NoCompositedContexts,
                     );
                     presenting.borrow_mut().spare_tile_eviction_timer_fired(&environment);
+                }
+            }
+            ContextTimer::FrameStatsPublication => {
+                if let Some(presenting) = self.presenting_of(context_id) {
+                    let mut presenting = presenting.borrow_mut();
+                    if let Some(frame_stats) = &mut presenting.frame_stats {
+                        frame_stats.publication_timer_fired();
+                    }
+                    self.publish_frame_stats_if_due(context_id, &mut presenting, now);
                 }
             }
             ContextTimer::TileRasterScratchSurfaceRelease => {

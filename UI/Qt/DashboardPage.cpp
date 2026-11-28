@@ -18,9 +18,11 @@
 #include <LibURL/Parser.h>
 #include <LibWebCommon/MimeSniff/Resource.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/ProcessManager.h>
 #include <LibWebView/SearchEngine.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BrowserTelemetry.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/DashboardPage.h>
 #include <UI/Qt/HubConnection.h>
@@ -37,6 +39,7 @@
 #include <QIcon>
 #include <QPixmap>
 #include <QRegularExpression>
+#include <QTimer>
 #include <QXmlStreamReader>
 
 namespace Ladybird {
@@ -392,6 +395,7 @@ DashboardPage::DashboardPage(Hub::WebUIPageContext const& context)
     , WebView::SettingsObserver(Application::settings())
     , m_context(context)
     , m_scope_key(compute_scope_key(context))
+    , m_nerd_scope(canonical_nerd_scope(NerdScope::from(context.is_private, context.identity_id)))
     , m_handle_nonce(coordinator().next_nonce++)
 {
     coordinator().live_pages.append(this);
@@ -685,6 +689,12 @@ void DashboardPage::received_message(String const& name, JsonValue const& data)
         handle_health_snapshot(request_id);
     else if (method == "health.discardTab"sv)
         handle_health_discard_tab(request_id, params);
+    else if (method == "health.openProcess"sv)
+        handle_health_open_process(request_id, params);
+    else if (method == "nerd.status"sv)
+        handle_nerd_status(request_id);
+    else if (method == "nerd.openTaskManager"sv)
+        handle_nerd_open_task_manager(request_id);
     else if (method == "media.list"sv)
         handle_media_list(request_id);
     else if (method == "media.action"sv)
@@ -731,6 +741,9 @@ void DashboardPage::handle_init(i64 request_id)
     ctx.set("maxShaderBytes"sv, static_cast<i64>(DashboardStore::MAX_SHADER_BYTES));
     ctx.set("accent"sv, accent_json());
     ctx.set("customizeHidden"sv, is_customize_button_hidden());
+    // NB: Later changes arrive as the "nerdModeChanged" message every open WebUIPage gets. The board does not observe the
+    //     setting itself, so each change reaches it once.
+    include_nerd_mode(ctx);
 
     JsonObject payload;
     payload.set("context"sv, move(ctx));
@@ -1428,6 +1441,15 @@ static String favicon_base64_png(QIcon const& icon)
 {
     if (icon.isNull())
         return {};
+
+    // NB: Open Tabs and Browser Health ask for every tab's favicon each time they refresh, every 2 s in Nerd Mode, and a
+    //     favicon seldom changes, so each icon is encoded once. An icon that changes gets a new cache key.
+    static NeverDestroyed<HashMap<i64, String>> s_encoded;
+    static constexpr size_t MAX_ENCODED_FAVICONS = 128;
+    auto key = static_cast<i64>(icon.cacheKey());
+    if (auto cached = s_encoded->get(key); cached.has_value())
+        return *cached;
+
     auto pixmap = icon.pixmap(QSize(32, 32));
     if (pixmap.isNull())
         return {};
@@ -1436,7 +1458,12 @@ static String favicon_base64_png(QIcon const& icon)
     if (!buffer.open(QIODevice::WriteOnly) || !pixmap.save(&buffer, "PNG"))
         return {};
     auto encoded = encode_base64({ reinterpret_cast<u8 const*>(bytes.constData()), static_cast<size_t>(bytes.size()) });
-    return encoded.is_error() ? String {} : encoded.release_value();
+    if (encoded.is_error())
+        return {};
+    if (s_encoded->size() >= MAX_ENCODED_FAVICONS)
+        s_encoded->clear();
+    s_encoded->set(key, encoded.value());
+    return encoded.release_value();
 }
 
 static String favicon_base64_png(Optional<ByteBuffer> const& png)
@@ -1503,13 +1530,8 @@ void DashboardPage::handle_favicons_lookup(i64 request_id, JsonObject const& par
                     continue;
                 for (int i = 0; i < win->tab_count(); ++i) {
                     auto* tab = win->tab_at(i);
-                    if (!tab || tab->favicon().isNull())
+                    if (!tab || tab->favicon().isNull() || !tab_is_in_scope(*tab))
                         continue;
-                    if (tab->is_loaded()) {
-                        auto const& tab_id = tab->view().identity_id();
-                        if (!m_context.identity_id.is_empty() && !tab_id.is_empty() && tab_id != m_context.identity_id)
-                            continue;
-                    }
                     auto tab_host = MUST(String::from_utf8(host_of(tab->url())));
                     if (tab_host.is_empty() || tab_icons_by_host->contains(tab_host))
                         continue;
@@ -1547,10 +1569,214 @@ void DashboardPage::handle_favicons_lookup(i64 request_id, JsonObject const& par
     reply_ok(request_id, move(out));
 }
 
+NerdScope DashboardPage::canonical_nerd_scope(NerdScope scope)
+{
+    if (scope.kind == NerdScopeKind::NamedIdentity && (scope.identity_id.is_empty() || scope.identity_id == "default"sv))
+        return { .kind = NerdScopeKind::Default, .identity_id = {} };
+    return scope;
+}
+
+Optional<NerdScope> DashboardPage::canonical_nerd_scope(Optional<NerdScope> scope)
+{
+    if (!scope.has_value())
+        return {};
+    return canonical_nerd_scope(scope.release_value());
+}
+
+NerdScopePolicy DashboardPage::nerd_policy_for(NerdScope const& scope, bool is_ephemeral)
+{
+    if (is_ephemeral && scope.kind == NerdScopeKind::Default)
+        return nerd_scope_policy(NerdScopeKind::NamedIdentity);
+    return nerd_scope_policy(scope.kind);
+}
+
+// NB: Every row and every action is held to the board's complete scope: its privacy and its canonical identity. A tab
+//     whose scope is not known yet, like one restored from an earlier run that has not loaded, is left out until it is.
+bool DashboardPage::tab_is_in_scope(Tab const& tab) const
+{
+    auto* window = as_if<BrowserWindow>(tab.window());
+    if (!window || window->is_private() != m_context.is_private)
+        return false;
+    return nerd_scope_includes(m_nerd_scope, canonical_nerd_scope(NerdTelemetry::scope_of(tab)));
+}
+
+Tab* DashboardPage::resolve_tab_target(TabTarget const& target) const
+{
+    if (target.view_id == 0)
+        return nullptr;
+    auto* window = Application::the().window_of_view_id(target.view_id);
+    if (!window || window->is_private() != m_context.is_private)
+        return nullptr;
+    for (int i = 0; i < window->tab_count(); ++i) {
+        auto* tab = window->tab_at(i);
+        if (tab && tab->is_loaded() && tab->view().view_id() == target.view_id)
+            return tab_is_in_scope(*tab) ? tab : nullptr;
+    }
+    return nullptr;
+}
+
+static constexpr auto NERD_INTEREST_IDLE_TIMEOUT = AK::Duration::from_seconds(7);
+
+void DashboardPage::note_nerd_figures_requested()
+{
+    m_nerd_figures_requested_at = MonotonicTime::now();
+    if (!WebUIPage::nerd_mode_enabled())
+        return;
+    if (!m_nerd_interest.is_held()) {
+        auto* tab = owning_tab();
+        if (!tab)
+            return;
+        // NB: The tab statistics fill the rows, the browser summary the header and the status pill, and the board's
+        //     own frame statistics the display's refresh rate. A tab interest counts only while the board is shown.
+        m_nerd_interest = NerdTelemetry::the().register_tab_interest(*tab,
+            WebView::NerdStatsDemand::TabStats | WebView::NerdStatsDemand::BrowserSummary | WebView::NerdStatsDemand::Compositor);
+    }
+    if (m_nerd_expiry_pending)
+        return;
+    m_nerd_expiry_pending = true;
+    QTimer::singleShot(static_cast<int>(NERD_INTEREST_IDLE_TIMEOUT.to_milliseconds()), [weak_this = make_weak_ptr()] {
+        if (weak_this)
+            weak_this->expire_nerd_interest_if_unused();
+    });
+}
+
+// NB: The widgets that show Nerd Mode figures ask for them every 2 s while the board is shown. Once none has asked for a
+//     while (they were removed, Nerd Mode turned off, or the page was hidden), the board stops asking the Hub for them.
+void DashboardPage::expire_nerd_interest_if_unused()
+{
+    m_nerd_expiry_pending = false;
+    if (!m_nerd_interest.is_held())
+        return;
+    auto idle = MonotonicTime::now() - m_nerd_figures_requested_at;
+    if (idle >= NERD_INTEREST_IDLE_TIMEOUT || !WebUIPage::nerd_mode_enabled()) {
+        m_nerd_interest.reset();
+        return;
+    }
+    m_nerd_expiry_pending = true;
+    QTimer::singleShot(static_cast<int>((NERD_INTEREST_IDLE_TIMEOUT - idle).to_milliseconds()) + 1, [weak_this = make_weak_ptr()] {
+        if (weak_this)
+            weak_this->expire_nerd_interest_if_unused();
+    });
+}
+
+static StringView pressure_name(WebView::PressureLevel level)
+{
+    switch (level) {
+    case WebView::PressureLevel::Normal:
+        return "normal"sv;
+    case WebView::PressureLevel::Warm:
+        return "warm"sv;
+    case WebView::PressureLevel::High:
+        return "high"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+JsonObject DashboardPage::nerd_health_fields(TabNerdSnapshot const& snapshot, NerdScopePolicy const& policy)
+{
+    JsonObject fields;
+    if (snapshot.pid.has_value())
+        fields.set("pid"sv, static_cast<i64>(*snapshot.pid));
+    // NB: The page is given whether its process can be shown in the Task Manager, never the process's ID: the link goes
+    //     by the handle, and the browser checks that the same process still hosts the tab.
+    fields.set("canOpenProcess"sv, policy.task_manager_links && snapshot.child_id.has_value() && snapshot.is_live());
+
+    if (auto const& stats = snapshot.performance; stats.has_value()) {
+        if (auto text = nerd_memory_pill_text(snapshot); text.has_value())
+            fields.set("memoryText"sv, text.release_value());
+        if (stats->peak_memory_bytes.has_value()) {
+            fields.set("peakMemoryBytes"sv, *stats->peak_memory_bytes);
+            fields.set("peakMemoryText"sv, nerd_compact_memory_text(*stats->peak_memory_bytes));
+        }
+        if (stats->frames_per_second.has_value())
+            fields.set("framesPerSecond"sv, *stats->frames_per_second);
+        fields.set("downloadBytesPerSecond"sv, stats->download_bytes_per_second);
+        fields.set("uploadBytesPerSecond"sv, stats->upload_bytes_per_second);
+        if (stats->process_count > 0)
+            fields.set("processCount"sv, stats->process_count);
+        if (stats->seconds_until_discarded.has_value())
+            fields.set("discardInSeconds"sv, *stats->seconds_until_discarded);
+        fields.set("isPartial"sv, stats->is_partial);
+        fields.set("pressure"sv, pressure_name(snapshot.pressure));
+        fields.set("pressureDescription"sv, nerd_pressure_description(snapshot.pressure));
+    }
+    if (auto const& renderer = snapshot.renderer; renderer.has_value()) {
+        fields.set("domNodeCount"sv, renderer->dom_node_count);
+        fields.set("domIsPartial"sv, renderer->is_partial);
+        auto gc_live_bytes = renderer->gc_live_cell_bytes + renderer->gc_external_bytes;
+        fields.set("gcLiveBytes"sv, gc_live_bytes);
+        fields.set("gcLiveText"sv, nerd_compact_memory_text(gc_live_bytes));
+        // NB: Every page on the renderer's thread shares its heap.
+        fields.set("gcIsShared"sv, true);
+    }
+    if (auto const& compositor = snapshot.compositor; compositor.has_value())
+        fields.set("layerCount"sv, compositor->layer_count);
+    return fields;
+}
+
+JsonObject DashboardPage::nerd_open_tab_fields(TabNerdSnapshot const& snapshot)
+{
+    JsonObject fields;
+    if (auto text = nerd_memory_pill_text(snapshot); text.has_value())
+        fields.set("ramText"sv, text.release_value());
+    if (snapshot.pid.has_value() && snapshot.is_live())
+        fields.set("pid"sv, static_cast<i64>(*snapshot.pid));
+    fields.set("isDiscarded"sv, snapshot.lifecycle == NerdTabLifecycle::Discarded);
+    if (snapshot.shares_processes())
+        fields.set("sharedWithOtherTabs"sv, snapshot.performance->other_tabs_sharing_processes);
+    return fields;
+}
+
+Optional<JsonObject> DashboardPage::nerd_browser_telemetry_json(Optional<WebView::BrowserTelemetrySnapshot> const& snapshot, NerdScopePolicy const& policy, NerdTabInventory const& inventory)
+{
+    if (!snapshot.has_value())
+        return {};
+
+    JsonObject out;
+    if (policy.browser_totals && snapshot->total_process_count > 0) {
+        out.set("totalMemoryBytes"sv, snapshot->total_memory_bytes);
+        out.set("totalMemoryText"sv, nerd_compact_memory_text(snapshot->total_memory_bytes));
+        out.set("totalCpuPercent"sv, snapshot->total_cpu_percent);
+        out.set("totalProcessCount"sv, snapshot->total_process_count);
+        out.set("isPartial"sv, snapshot->is_partial);
+    }
+    if (policy.process_type_breakdown && !snapshot->by_process_type.is_empty()) {
+        JsonArray types;
+        for (auto const& type : snapshot->by_process_type) {
+            JsonObject entry;
+            entry.set("type"sv, WebView::process_name_from_type(type.type));
+            entry.set("count"sv, type.count);
+            entry.set("memoryBytes"sv, type.memory_bytes);
+            entry.set("memoryText"sv, nerd_compact_memory_text(type.memory_bytes));
+            entry.set("cpuPercent"sv, type.cpu_percent);
+            types.must_append(move(entry));
+        }
+        out.set("byProcessType"sv, move(types));
+    }
+    out.set("gpuPaintingEnabled"sv, snapshot->gpu_painting_enabled);
+    if (policy.disk_cache && snapshot->http_disk_cache_bytes.has_value()) {
+        out.set("httpDiskCacheBytes"sv, *snapshot->http_disk_cache_bytes);
+        if (snapshot->http_disk_cache_limit_bytes > 0)
+            out.set("httpDiskCacheLimitBytes"sv, snapshot->http_disk_cache_limit_bytes);
+    }
+
+    JsonObject tabs;
+    tabs.set("total"sv, inventory.total);
+    tabs.set("loaded"sv, inventory.loaded);
+    tabs.set("deferred"sv, inventory.deferred);
+    tabs.set("discarded"sv, inventory.discarded);
+    out.set("tabs"sv, move(tabs));
+    out.set("taskManagerLinks"sv, policy.task_manager_links);
+    return out;
+}
+
 void DashboardPage::handle_tabs_list(i64 request_id)
 {
     auto* caller_window = owning_window();
-    m_tab_handles.clear();
+    bool nerd_mode = WebUIPage::nerd_mode_enabled();
+    if (nerd_mode)
+        note_nerd_figures_requested();
+    m_tabs_list_handles.clear();
 
     JsonArray windows_arr;
     for (auto* widget : QApplication::topLevelWidgets()) {
@@ -1563,20 +1789,14 @@ void DashboardPage::handle_tabs_list(i64 request_id)
         JsonArray tabs_arr;
         for (int i = 0; i < win->tab_count(); ++i) {
             auto* tab = win->tab_at(i);
-            if (!tab)
+            if (!tab || !tab_is_in_scope(*tab))
                 continue;
-            // Scope check for loaded tabs with named identities.
-            if (tab->is_loaded()) {
-                auto const& tab_id = tab->view().identity_id();
-                if (!m_context.identity_id.is_empty() && !tab_id.is_empty() && tab_id != m_context.identity_id)
-                    continue;
-            }
             u64 target_view_id = tab->is_loaded() ? tab->view().view_id() : 0;
             String handle = target_view_id != 0
                 ? MUST(String::formatted("tab:{}:{}", m_handle_nonce, target_view_id))
                 : MUST(String::formatted("deferred:{}:{}", m_handle_nonce, reinterpret_cast<uintptr_t>(tab)));
             if (target_view_id != 0)
-                m_tab_handles.set(handle, target_view_id);
+                m_tabs_list_handles.set(handle, { .view_id = target_view_id, .child_id = {} });
 
             JsonObject to;
             to.set("handle"sv, handle);
@@ -1595,6 +1815,8 @@ void DashboardPage::handle_tabs_list(i64 request_id)
             to.set("isAudible"sv, tab->is_loaded() && tab->view().tab_indicator_visible(WebView::TabIndicator::PlayingAudio));
             to.set("isMuted"sv, tab->is_loaded() && tab->view().page_mute_state() == Web::HTML::MuteState::Muted);
             to.set("faviconBase64Png"sv, favicon_base64_png(tab->favicon()));
+            if (nerd_mode)
+                to.set("nerd"sv, nerd_open_tab_fields(NerdTelemetry::snapshot_for(*tab)));
             tabs_arr.must_append(move(to));
         }
 
@@ -1615,31 +1837,10 @@ void DashboardPage::handle_tabs_list(i64 request_id)
 void DashboardPage::handle_tabs_action(i64 request_id, StringView action, JsonObject const& params)
 {
     auto handle = params.get_string("handle"sv).value_or(String {});
-    auto maybe_view_id = m_tab_handles.get(handle);
-    if (!maybe_view_id.has_value()) {
-        JsonObject extra;
-        extra.set("stale"sv, true);
-        reply_error(request_id, "Tab is no longer open."sv, move(extra));
-        return;
-    }
-
-    auto* target_win = Application::the().window_of_view_id(*maybe_view_id);
-    if (!target_win || target_win->is_private() != m_context.is_private) {
-        JsonObject extra;
-        extra.set("stale"sv, true);
-        reply_error(request_id, "Tab is no longer available in this session."sv, move(extra));
-        return;
-    }
-
-    Tab* target_tab = nullptr;
-    for (int i = 0; i < target_win->tab_count(); ++i) {
-        auto* tab = target_win->tab_at(i);
-        if (tab && tab->is_loaded() && tab->view().view_id() == *maybe_view_id) {
-            target_tab = tab;
-            break;
-        }
-    }
-    if (!target_tab) {
+    auto target = m_tabs_list_handles.get(handle);
+    auto* target_tab = target.has_value() ? resolve_tab_target(*target) : nullptr;
+    auto* target_win = target_tab ? as_if<BrowserWindow>(target_tab->window()) : nullptr;
+    if (!target_tab || !target_win) {
         JsonObject extra;
         extra.set("stale"sv, true);
         reply_error(request_id, "Tab is no longer open."sv, move(extra));
@@ -2041,11 +2242,9 @@ void DashboardPage::handle_downloads_list(i64 request_id)
         return;
     }
 
-    String expected_identity = is_persistent_default_scope() ? String {} : m_context.identity_id;
+    bool nerd_mode = WebUIPage::nerd_mode_enabled();
     out.set("available"sv, true);
-    for (auto const& dl : RemoteDownloads::the().downloads_of_session(m_context.is_private)) {
-        if (dl.identity_id != expected_identity)
-            continue;
+    for (auto const& dl : RemoteDownloads::the().downloads_of_identity(m_context.is_private, m_context.identity_id)) {
         JsonObject o;
         o.set("id"sv, dl.id);
         o.set("fileName"sv, String::from_utf8_with_replacement_character(dl.destination.basename(), String::WithBOMHandling::No));
@@ -2055,6 +2254,16 @@ void DashboardPage::handle_downloads_list(i64 request_id)
         o.set("canResume"sv, dl.can_resume);
         o.set("bytesPerSecond"sv, dl.bytes_per_second.has_value() ? JsonValue { *dl.bytes_per_second } : JsonValue {});
         o.set("createdTime"sv, dl.created_time.milliseconds_since_epoch());
+        if (nerd_mode) {
+            // NB: "Range" means the server answers range requests, which is what lets the download resume and split
+            //     into segments.
+            JsonObject nerd;
+            nerd.set("connectionCount"sv, dl.connection_count);
+            nerd.set("segmentCount"sv, static_cast<u64>(RemoteDownloads::the().segment_progress(dl.id).size()));
+            nerd.set("supportsRanges"sv, dl.can_resume);
+            nerd.set("isWaitingToRetry"sv, dl.is_waiting_to_retry);
+            o.set("nerd"sv, move(nerd));
+        }
         items.must_append(move(o));
     }
     out.set("downloads"sv, move(items));
@@ -2074,8 +2283,7 @@ void DashboardPage::handle_downloads_action(i64 request_id, JsonObject const& pa
         return;
     }
     auto dl = RemoteDownloads::the().download(*id);
-    String expected_identity = is_persistent_default_scope() ? String {} : m_context.identity_id;
-    if (!dl.has_value() || dl->is_private != m_context.is_private || dl->identity_id != expected_identity) {
+    if (!dl.has_value() || !WebView::FileDownloader::owner_for(m_context.is_private, m_context.identity_id).owns(*dl)) {
         JsonObject extra;
         extra.set("stale"sv, true);
         reply_error(request_id, "Download is no longer available."sv, move(extra));
@@ -2323,10 +2531,16 @@ void DashboardPage::handle_profile_open_private_window(i64 request_id)
 
 void DashboardPage::handle_health_snapshot(i64 request_id)
 {
-    m_tab_handles.clear();
+    bool nerd_mode = WebUIPage::nerd_mode_enabled();
+    if (nerd_mode)
+        note_nerd_figures_requested();
+    auto policy = nerd_policy();
+
+    m_health_handles.clear();
     JsonArray tabs_arr;
     size_t eligible_count = 0;
     size_t loaded_count = 0;
+    NerdTabInventory inventory;
 
     for (auto* widget : QApplication::topLevelWidgets()) {
         auto* win = as_if<BrowserWindow>(widget);
@@ -2334,22 +2548,31 @@ void DashboardPage::handle_health_snapshot(i64 request_id)
             continue;
         for (int i = 0; i < win->tab_count(); ++i) {
             auto* tab = win->tab_at(i);
-            if (!tab)
+            if (!tab || !tab_is_in_scope(*tab))
                 continue;
-            if (tab->is_loaded()) {
-                auto const& tab_id = tab->view().identity_id();
-                if (!m_context.identity_id.is_empty() && !tab_id.is_empty() && tab_id != m_context.identity_id)
-                    continue;
+            if (tab->is_loaded())
                 ++loaded_count;
-            }
             ++eligible_count;
+
+            // NB: This never loads a tab that has not loaded.
+            Optional<TabNerdSnapshot> nerd;
+            if (nerd_mode)
+                nerd = NerdTelemetry::snapshot_for(*tab);
+            ++inventory.total;
+            if (tab->is_loaded())
+                ++inventory.loaded;
+            else if (tab->deferred_tab().has_value() && tab->deferred_tab()->discarded_tab_state_id.has_value())
+                ++inventory.discarded;
+            else
+                ++inventory.deferred;
+
             auto const& stats = tab->performance_stats();
             u64 target_view_id = tab->is_loaded() ? tab->view().view_id() : 0;
             String handle = target_view_id != 0
                 ? MUST(String::formatted("health:{}:{}", m_handle_nonce, target_view_id))
                 : String {};
             if (!handle.is_empty())
-                m_tab_handles.set(handle, target_view_id);
+                m_health_handles.set(handle, { .view_id = target_view_id, .child_id = nerd.has_value() ? nerd->child_id : Optional<u64> {} });
 
             bool is_active = win->current_tab() == tab;
             // NB: A page on display, such as the other side of a shown split view, can't be discarded either.
@@ -2370,6 +2593,8 @@ void DashboardPage::handle_health_snapshot(i64 request_id)
                 to.set("memoryBytes"sv, *stats.memory_bytes);
             to.set("sharedWithOtherTabs"sv, stats.other_tabs_sharing_processes);
             to.set("faviconBase64Png"sv, favicon_base64_png(tab->favicon()));
+            if (nerd.has_value())
+                to.set("nerd"sv, nerd_health_fields(*nerd, policy));
             tabs_arr.must_append(move(to));
         }
     }
@@ -2378,33 +2603,122 @@ void DashboardPage::handle_health_snapshot(i64 request_id)
     out.set("eligibleTabCount"sv, static_cast<i64>(eligible_count));
     out.set("loadedTabCount"sv, static_cast<i64>(loaded_count));
     out.set("tabs"sv, move(tabs_arr));
+    out.set("nerdMode"sv, nerd_mode);
+    if (nerd_mode) {
+        if (auto telemetry = nerd_browser_telemetry_json(BrowserTelemetry::the().snapshot(), policy, inventory); telemetry.has_value())
+            out.set("browserTelemetry"sv, telemetry.release_value());
+    }
     reply_ok(request_id, move(out));
+}
+
+// The bottom-right status pill of the board: the browser summary, the GPU and the display's refresh rate. It is asked
+// for apart from the rows, so it costs no favicon or tab work.
+void DashboardPage::handle_nerd_status(i64 request_id)
+{
+    JsonObject out;
+    bool nerd_mode = WebUIPage::nerd_mode_enabled();
+    out.set("nerdMode"sv, nerd_mode);
+    if (!nerd_mode) {
+        reply_ok(request_id, move(out));
+        return;
+    }
+    note_nerd_figures_requested();
+    auto policy = nerd_policy();
+
+    NerdTabInventory inventory;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* win = as_if<BrowserWindow>(widget);
+        if (!win || win->is_private() != m_context.is_private)
+            continue;
+        for (int i = 0; i < win->tab_count(); ++i) {
+            auto* tab = win->tab_at(i);
+            if (!tab || !tab_is_in_scope(*tab))
+                continue;
+            ++inventory.total;
+            if (tab->is_loaded())
+                ++inventory.loaded;
+            else if (tab->deferred_tab().has_value() && tab->deferred_tab()->discarded_tab_state_id.has_value())
+                ++inventory.discarded;
+            else
+                ++inventory.deferred;
+        }
+    }
+    if (auto telemetry = nerd_browser_telemetry_json(BrowserTelemetry::the().snapshot(), policy, inventory); telemetry.has_value())
+        out.set("browserTelemetry"sv, telemetry.release_value());
+
+    if (auto* tab = owning_tab(); tab && tab->is_loaded()) {
+        if (auto const& frames = tab->view().compositor_frame_stats(); frames.has_value()) {
+            if (frames->display_refresh_rate_millihertz.has_value())
+                out.set("refreshRateHz"sv, static_cast<double>(*frames->display_refresh_rate_millihertz) / 1000.0);
+            out.set("gpuRasterization"sv, frames->uses_gpu_rasterization);
+        }
+    }
+    out.set("taskManagerLinks"sv, policy.task_manager_links);
+    reply_ok(request_id, move(out));
+}
+
+void DashboardPage::handle_nerd_open_task_manager(i64 request_id)
+{
+    if (!WebUIPage::nerd_mode_enabled() || !nerd_policy().task_manager_links) {
+        reply_error(request_id, "The Task Manager is not available from this dashboard."sv);
+        return;
+    }
+    if (!consume_user_activation()) {
+        reply_error(request_id, "User interaction is required."sv);
+        return;
+    }
+    Application::the().show_process_manager();
+    reply_ok(request_id, JsonObject {});
+}
+
+// NB: The link names a row by its handle. It opens the Task Manager only while the same process, by its child ID, still
+//     hosts the tab: a renderer that exited may have handed its PID to another process, which must never be shown in
+//     its place.
+void DashboardPage::handle_health_open_process(i64 request_id, JsonObject const& params)
+{
+    auto handle = params.get_string("handle"sv).value_or(String {});
+    auto target = m_health_handles.get(handle);
+    auto* tab = target.has_value() ? resolve_tab_target(*target) : nullptr;
+    auto stale = [&](StringView message) {
+        JsonObject extra;
+        extra.set("stale"sv, true);
+        reply_error(request_id, message, move(extra));
+    };
+    if (!tab) {
+        stale("Tab is no longer open."sv);
+        return;
+    }
+    if (!WebUIPage::nerd_mode_enabled() || !nerd_policy().task_manager_links) {
+        reply_error(request_id, "The Task Manager is not available from this dashboard."sv);
+        return;
+    }
+    auto snapshot = NerdTelemetry::snapshot_for(*tab);
+    if (!target->child_id.has_value() || !snapshot.is_live() || snapshot.child_id != target->child_id) {
+        stale("The tab's process has exited."sv);
+        return;
+    }
+    if (!consume_user_activation()) {
+        reply_error(request_id, "User interaction is required."sv);
+        return;
+    }
+    // NB: The Task Manager checks the scope and the process once more as it selects the row.
+    Application::the().show_process_in_task_manager(*target->child_id, m_nerd_scope);
+    reply_ok(request_id, JsonObject {});
 }
 
 void DashboardPage::handle_health_discard_tab(i64 request_id, JsonObject const& params)
 {
     auto handle = params.get_string("handle"sv).value_or(String {});
-    auto maybe_view_id = m_tab_handles.get(handle);
-    if (!maybe_view_id.has_value()) {
+    auto target = m_health_handles.get(handle);
+    auto* target_tab = target.has_value() ? resolve_tab_target(*target) : nullptr;
+    auto* win = target_tab ? as_if<BrowserWindow>(target_tab->window()) : nullptr;
+    if (!target_tab || !win) {
         JsonObject extra;
         extra.set("stale"sv, true);
         reply_error(request_id, "Tab is no longer open."sv, move(extra));
         return;
     }
-    auto* win = Application::the().window_of_view_id(*maybe_view_id);
-    if (!win || win->is_private() != m_context.is_private) {
-        reply_error(request_id, "Tab is no longer available."sv);
-        return;
-    }
-    Tab* target_tab = nullptr;
-    for (int i = 0; i < win->tab_count(); ++i) {
-        auto* t = win->tab_at(i);
-        if (t && t->is_loaded() && t->view().view_id() == *maybe_view_id) {
-            target_tab = t;
-            break;
-        }
-    }
-    if (!target_tab || win->current_tab() == target_tab || target_tab->is_pinned() || *maybe_view_id == m_context.view_id) {
+    if (win->current_tab() == target_tab || target_tab->is_pinned() || target->view_id == m_context.view_id) {
         reply_error(request_id, "Active or pinned tabs cannot be discarded."sv);
         return;
     }

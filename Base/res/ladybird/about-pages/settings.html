@@ -1092,6 +1092,28 @@
                                 </label>
                             </div>
                         </div>
+                        <div
+                            id="address-bar-position-group"
+                            class="card-group inline-container hidden"
+                            data-search-aliases="URL bar omnibox location field toolbar bottom top"
+                        >
+                            <span id="address-bar-position-title">
+                                Address and search bar position
+                                <p id="address-bar-position-description" class="description">
+                                    Where the field for typing an address or a search query sits in every window.
+                                </p>
+                            </span>
+                            <div
+                                id="address-bar-position"
+                                class="segmented"
+                                role="radiogroup"
+                                aria-labelledby="address-bar-position-title"
+                                aria-describedby="address-bar-position-description"
+                            >
+                                <label><input type="radio" name="address-bar-position" value="top" checked />Top</label>
+                                <label><input type="radio" name="address-bar-position" value="bottom" />Bottom</label>
+                            </div>
+                        </div>
                         <div class="card-group inline-container control-row hidden">
                             <label for="vertical-tabs-expand-on-hover">
                                 Expand vertical tabs on hover when collapsed
@@ -1123,6 +1145,36 @@
                                 <select id="default-zoom-level"></select>
                                 <button id="zoom-settings" class="secondary-button row-action" hidden>
                                     Overrides…
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <h3 class="card-title">Telemetry &amp; developer info</h3>
+                <div class="card">
+                    <div class="card-body">
+                        <div
+                            class="card-group inline-container control-row"
+                            data-search-aliases="RAM PID FPS GC DOM process stats diagnostics performance"
+                        >
+                            <label for="enable-nerd-mode">
+                                Nerd mode
+                                <p id="nerd-mode-description" class="description">
+                                    Show live technical stats — memory, CPU, FPS, process IDs, network timing, DOM/GC
+                                    metrics, download segments and system telemetry — across tabs, toolbars, popovers and
+                                    built-in pages.
+                                </p>
+                            </label>
+                            <div class="setting-controls">
+                                <input
+                                    id="enable-nerd-mode"
+                                    type="checkbox"
+                                    switch
+                                    aria-describedby="nerd-mode-description"
+                                />
+                                <button id="nerd-mode-customize" class="secondary-button row-action" hidden>
+                                    Customize…
                                 </button>
                             </div>
                         </div>
@@ -1285,6 +1337,24 @@
                                 <option value="perOrigin">Same subdomain</option>
                                 <option value="perSite">Same site</option>
                             </select>
+                        </div>
+                        <div
+                            class="card-group inline-container control-row"
+                            data-search-aliases="nerd mode RAM PID CPU telemetry process stats"
+                        >
+                            <label for="memory-nerd-mode">
+                                Show live tab memory and process stats in the browser
+                                <p id="memory-nerd-mode-description" class="description">
+                                    Turns on Nerd mode, which shows each tab’s memory, CPU and process ID, and live
+                                    telemetry across the browser.
+                                </p>
+                            </label>
+                            <input
+                                id="memory-nerd-mode"
+                                type="checkbox"
+                                switch
+                                aria-describedby="memory-nerd-mode-description"
+                            />
                         </div>
                     </div>
                 </div>
@@ -1821,8 +1891,14 @@
                 );
             }
 
+            // A setting can also be found by other words for it, such as abbreviations, which it lists in a
+            // data-search-aliases attribute rather than in its text.
             function matches(element, query) {
-                return element.textContent.toLocaleLowerCase().includes(query);
+                if (element.textContent.toLocaleLowerCase().includes(query)) {
+                    return true;
+                }
+                const withAliases = [element, ...element.querySelectorAll("[data-search-aliases]")];
+                return withAliases.some(item => (item.dataset.searchAliases ?? "").toLocaleLowerCase().includes(query));
             }
 
             // While searching, every section shows the settings whose text matches. A section or a card whose title

@@ -58,7 +58,9 @@ private:
 
     virtual void trust_certificate(ByteString host, u16 port, ByteString fingerprint) override;
 
-    virtual void set_performance_monitor_enabled(bool) override;
+    virtual void set_performance_monitor_enabled(bool, u64 generation) override;
+    virtual void set_network_attribution_epoch(u64 epoch) override;
+    virtual void set_connection_details_enabled(bool) override;
 
     virtual void estimate_cache_size_accessed_since(u64 cache_size_estimation_id, UnixDateTime since) override;
     virtual void remove_cache_entries_accessed_since(u64 clear_cache_request_id, UnixDateTime since) override;
@@ -94,6 +96,7 @@ private:
 
     RefPtr<Core::Timer> m_performance_timer;
     Optional<MonotonicTime> m_last_performance_push;
+    u64 m_performance_generation { 0 };
 
     HashMap<u64, Function<void(DNS::Resolver::SystemResolution)>> m_pending_system_resolutions;
     HashTable<u64> m_cancelled_system_resolutions;

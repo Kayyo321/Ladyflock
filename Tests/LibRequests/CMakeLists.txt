@@ -2,6 +2,7 @@ ladybird_test_suite(LibRequests)
 
 set(TEST_SOURCES
     TestRequestClient.cpp
+    TestRequestTimingPhases.cpp
 )
 
 target_sources(TestLibRequests PRIVATE ${TEST_SOURCES})

@@ -943,7 +943,11 @@ void HubConnection::view_activate_tab(u64 view_id)
 
 void HubConnection::view_discard(u64 view_id)
 {
-    if (auto* view = RemoteView::find(view_id); view && view->on_discard)
+    auto* view = RemoteView::find(view_id);
+    if (!view)
+        return;
+    view->clear_nerd_stats();
+    if (view->on_discard)
         view->on_discard();
 }
 
@@ -1201,7 +1205,11 @@ void HubConnection::view_screen_wake_lock_state_changed(u64 view_id, Web::Screen
 
 void HubConnection::view_web_content_crashed(u64 view_id, WebView::ViewImplementation::WebContentCrashReason reason)
 {
-    if (auto* view = RemoteView::find(view_id); view && view->on_web_content_crashed)
+    auto* view = RemoteView::find(view_id);
+    if (!view)
+        return;
+    view->clear_nerd_stats();
+    if (view->on_web_content_crashed)
         view->on_web_content_crashed(move(reason));
 }
 
@@ -1221,6 +1229,35 @@ void HubConnection::view_performance_stats(u64 view_id, WebView::TabPerformanceS
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_performance_stats)
         view->on_performance_stats(move(stats));
+}
+
+void HubConnection::view_navigation_stats(u64 view_id, WebView::NerdStatsSource source, WebView::TabNavigationStats stats)
+{
+    if (auto* view = RemoteView::find(view_id))
+        view->did_receive_navigation_stats(source, move(stats));
+}
+
+void HubConnection::view_renderer_nerd_stats(u64 view_id, WebView::NerdStatsSource source, WebView::RendererNerdStats stats)
+{
+    if (auto* view = RemoteView::find(view_id))
+        view->did_receive_renderer_nerd_stats(source, move(stats));
+}
+
+void HubConnection::view_compositor_frame_stats(u64 view_id, WebView::NerdStatsSource source, Compositing::CompositorFrameStats stats)
+{
+    if (auto* view = RemoteView::find(view_id))
+        view->did_receive_compositor_frame_stats(source, stats);
+}
+
+void HubConnection::view_nerd_stats_cleared(u64 view_id)
+{
+    if (auto* view = RemoteView::find(view_id))
+        view->clear_nerd_stats();
+}
+
+void HubConnection::app_browser_telemetry(WebView::BrowserTelemetrySnapshot snapshot)
+{
+    Application::the().did_receive_browser_telemetry(move(snapshot));
 }
 
 void HubConnection::view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers)

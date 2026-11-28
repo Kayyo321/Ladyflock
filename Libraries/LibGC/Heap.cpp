@@ -589,6 +589,28 @@ void Heap::add_stats(AK::JsonObject& values) const
     values.set("gc.last_duration_ns"sv, m_stats->last_duration_ns);
 }
 
+Heap::Telemetry Heap::telemetry() const
+{
+    Telemetry telemetry {
+        .marked_cell_bytes = m_marked_cell_bytes,
+        .marked_external_bytes = m_marked_external_bytes,
+        .allocated_bytes_since_last_collection = m_allocated_bytes_since_last_gc,
+        .collection_threshold_bytes = m_gc_bytes_threshold,
+        .total_allocated_bytes = m_total_allocated_bytes,
+        .collections = m_collection_count,
+        .last_collection_pause = AK::Duration::from_nanoseconds(m_last_collection_pause_ns),
+        .allocation_bytes_per_second_since_last_collection = {},
+    };
+    // NB: The heap only measures its allocation rate as a collection starts, so a readout between collections works
+    //     it out the same way up to now.
+    if (m_collection_count > 0 && m_last_collection_end_ns > 0) {
+        auto now_ns = MonotonicTime::now().nanoseconds();
+        if (now_ns > m_last_collection_end_ns)
+            telemetry.allocation_bytes_per_second_since_last_collection = static_cast<double>(m_total_allocated_bytes - m_total_allocated_bytes_at_last_collection) * 1e9 / static_cast<double>(now_ns - m_last_collection_end_ns);
+    }
+    return telemetry;
+}
+
 void Heap::finish_stats_collection()
 {
     VERIFY(m_stats);
@@ -1144,6 +1166,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
             m_should_gc_when_deferral_ends = true;
             return;
         }
+        ++m_collection_count;
         if (m_stats) {
             ++m_stats->collections;
             m_stats->bytes_before = block_count() * HeapBlock::BLOCK_SIZE;
@@ -1220,6 +1243,7 @@ void Heap::run_collection(ReadonlySpan<FlatPtr> callee_saved_registers, Collecti
         g_next_incremental_sweep_should_report = false;
 
     m_last_collection_end_ns = MonotonicTime::now().nanoseconds();
+    m_last_collection_pause_ns = m_last_collection_end_ns - mark_start_ns;
     m_total_allocated_bytes_at_last_collection = m_total_allocated_bytes;
     // NB: Whatever started this collection, what was allocated before it is no longer garbage that the idle timer or
     //     the allocation threshold should count.

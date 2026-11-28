@@ -39,8 +39,10 @@
 #include <LibWebCommon/WebView/ConsoleOutputBuffer.h>
 #include <LibWebCommon/WebView/Geolocation.h>
 #include <LibWebCommon/WebView/Mutation.h>
+#include <LibWebCommon/WebView/NerdStats.h>
 #include <LibWebCommon/WebView/StorageSetResult.h>
 #include <WebContent/Forward.h>
+#include <WebContent/NavigationStatsCollector.h>
 
 namespace WebContent {
 
@@ -93,6 +95,22 @@ public:
     void set_zoom_level(double zoom_level);
     void set_maximum_frames_per_second(double maximum_frames_per_second);
     void set_frame_rate_capped(bool capped) { m_frame_rate_capped = capped; }
+    // The browser started or ended the page's Nerd Mode collection. Every sample echoes the generation, so the browser
+    // can tell a sample of this collection from one sent before it changed.
+    void set_nerd_stats_enabled(WebView::NerdStatsDemand, u64 generation);
+    WebView::NerdStatsDemand nerd_stats_demand() const { return m_nerd_stats_demand; }
+    u64 nerd_stats_generation() const { return m_nerd_stats_generation; }
+    // Nerd Mode renderer stats (NerdMode.md §4.3): the page samples them once a second only while they are asked for
+    // and the page is visible. Called when either changes.
+    // A new collection or a page that was just shown samples at once. A change to what the page hosts only starts the
+    // timer if it is not running, and keeps the 1 Hz cadence otherwise.
+    enum class SampleRendererNerdStatsNow : u8 {
+        No,
+        Yes,
+    };
+    void update_renderer_nerd_stats_sampling(SampleRendererNerdStatsNow = SampleRendererNerdStatsNow::Yes);
+    // Nerd Mode navigation stats (NerdMode.md §4.2): the collector exists only while they are asked for.
+    NavigationStatsCollector* navigation_stats_collector() { return m_navigation_stats_collector.ptr(); }
     virtual double maximum_frames_per_second() const override { return m_maximum_frames_per_second; }
     void set_preferred_color_scheme(Web::CSS::PreferredColorScheme);
     void set_screen_shows_high_dynamic_range(bool);
@@ -470,6 +488,8 @@ private:
     virtual void received_message_from_web_ui(Utf16String const& name, JS::Value data) override;
     virtual void page_did_block_resource(URL::URL const&, StringView kind) override;
     virtual void page_did_strip_tracking_parameters(size_t removed_parameter_count) override;
+    virtual void page_did_observe_network_activity(Web::Fetch::Engine::Event::NetworkActivity const&) override;
+    virtual bool collects_navigation_network_details() const override { return m_navigation_stats_collector != nullptr; }
     virtual void page_did_start_network_request(u64 request_id, URL::URL const&, ByteString const&, Vector<HTTP::Header> const&, ReadonlyBytes, Optional<String>, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority) override;
     virtual void page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String>, Vector<HTTP::Header> const&, Requests::CacheState) override;
     virtual void page_did_receive_network_response_body(u64 request_id, ReadonlyBytes) override;
@@ -497,6 +517,21 @@ private:
     double m_zoom_level { 1.0 };
     double m_maximum_frames_per_second { 60.0 };
     bool m_frame_rate_capped { false };
+    WebView::NerdStatsDemand m_nerd_stats_demand { WebView::NerdStatsDemand::None };
+    u64 m_nerd_stats_generation { 0 };
+    // Renderer stats: the timer only exists and runs while they are sampled, and the document is the one whose
+    // connected nodes the page has its document count, which no other is.
+    void sample_renderer_nerd_stats();
+    void count_connected_nodes_for_renderer_nerd_stats(GC::Ptr<Web::DOM::Document>);
+    GC::Ptr<Web::DOM::Document> renderer_nerd_stats_document_to_sample();
+    RefPtr<Core::Timer> m_renderer_nerd_stats_timer;
+    // Whether this page has a sampling timer, and so keeps its heap's shared reading alive (see read_renderer_heap()).
+    void set_samples_renderer_heap(bool);
+    bool m_samples_renderer_heap { false };
+    GC::Ptr<Web::DOM::Document> m_renderer_nerd_stats_document;
+    // Navigation stats.
+    void update_navigation_stats_collection();
+    OwnPtr<NavigationStatsCollector> m_navigation_stats_collector;
     Web::PageId m_id { 0 };
     u64 m_next_delete_all_cookies_request_id { 1 };
     u64 m_next_text_fragment_generation_id { 1 };

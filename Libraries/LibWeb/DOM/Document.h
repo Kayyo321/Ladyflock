@@ -1191,6 +1191,8 @@ public:
     void set_mute_iframe_load(bool value) { m_mute_iframe_load = value; }
 
     HTML::CrossProcessId id() const { return m_id.value(); }
+    // A document that no browser-side page knows of, like that of an SVG image, has no id.
+    Optional<HTML::CrossProcessId> const& id_if_assigned() const { return m_id; }
     void set_id(HTML::CrossProcessId);
 
     // https://html.spec.whatwg.org/multipage/dom.html#concept-document-about-base-url
@@ -1276,6 +1278,9 @@ public:
 
     GC::Ptr<NavigationTiming::PerformanceNavigationTiming> navigation_timing_entry() const { return m_navigation_timing_entry; }
     void set_navigation_timing_entry(GC::Ref<NavigationTiming::PerformanceNavigationTiming> entry) { m_navigation_timing_entry = entry; }
+
+    // What this process learned of the RequestServer request that fetched the document, if one did. Nerd Mode reads it.
+    RefPtr<Fetch::Infrastructure::NavigationNetworkDetails> const& navigation_network_details() const { return m_navigation_network_details; }
 
     // https://w3c.github.io/editing/docs/execCommand/
     enum class DispatchInputEvent {
@@ -1536,6 +1541,54 @@ public:
         u64 style_update_microseconds { 0 };
     };
     StyleUpdateStatistics& style_update_statistics() const { return m_style_update_statistics; }
+
+    // Nerd Mode (NerdMode.md §4.3): the connected nodes of the document, shadow trees included, the document itself
+    // among them. Nothing is counted until a renderer surface asks: a document that is not counted pays one branch per
+    // node that connects or disconnects. Once asked, the nodes already connected are counted by a walk that takes at
+    // most a budget of nodes per call, and the walk starts over if the tree changes before it is done. Each call that
+    // finds its walk started over doubles the budget of the calls after it, up to a maximum the caller sets, so the walk
+    // of a document of no more nodes than that ends even if the tree changes between every two calls (it takes at most
+    // about four times the document's nodes in all). A larger document whose tree keeps changing stays partial: no
+    // call ever walks more than the maximum. Once done, each
+    // node that connects or disconnects moves the counts by itself, which covers insertions, removals, shadow trees and
+    // nodes adopted from another document (which disconnect from their old one first). A move within the tree, as
+    // moveBefore() makes, connects and disconnects nothing.
+    struct ConnectedNodeCounts {
+        u32 nodes { 0 };
+        u32 elements { 0 };
+        // The connected iframe and frame elements. The nodes of the documents they show are not counted here.
+        u32 frames { 0 };
+        // The walk of the nodes already connected has not finished, so the counts are a lower bound.
+        bool is_partial { false };
+    };
+    void start_counting_connected_nodes();
+    void stop_counting_connected_nodes();
+    bool counts_connected_nodes() const { return m_connected_node_counter.has_value(); }
+    // Goes on with the walk by at most `walk_budget` nodes first, if it has not finished, doubled for each earlier call
+    // whose walk a change to the tree started over, but never by more than `maximum_walk_budget` nodes (at least
+    // `walk_budget`). Only while counting.
+    ConnectedNodeCounts connected_node_counts(size_t walk_budget, Optional<size_t> maximum_walk_budget = {});
+    void did_change_node_connectedness(Badge<Node>, Node& node, bool is_connected)
+    {
+        if (m_connected_node_counter.has_value()) [[unlikely]]
+            count_node_connectedness_change(node, is_connected);
+    }
+
+    // How long the last style update that had work to do took, the last layout update that had a layout to bring up to
+    // date and the last start of a display list recording on this thread (the recording can go on on the paint thread).
+    // Layout includes the style update it runs first. Layout and paint are only measured while the document is counted.
+    struct RenderingPhaseTimings {
+        Optional<AK::Duration> last_style_update;
+        Optional<AK::Duration> last_layout_update;
+        Optional<AK::Duration> last_paint_record;
+    };
+    RenderingPhaseTimings const& rendering_phase_timings() const { return m_rendering_phase_timings; }
+    void did_measure_style_update(AK::Duration duration) { m_rendering_phase_timings.last_style_update = duration; }
+
+    // The active style sheets of the document and its connected shadow roots, adopted ones included.
+    u32 active_style_sheet_count() const;
+    // The animations associated with the document's elements that are running.
+    u32 running_animation_count() const;
 
     enum class AccumulatedVisualContextUpdateScope : u8 {
         Values,
@@ -2376,6 +2429,7 @@ private:
 
     // https://w3c.github.io/navigation-timing/#dfn-navigation-timing-entry
     GC::Ptr<NavigationTiming::PerformanceNavigationTiming> m_navigation_timing_entry;
+    RefPtr<Fetch::Infrastructure::NavigationNetworkDetails> m_navigation_network_details;
 
     // https://w3c.github.io/selection-api/#dfn-selection
     GC::Ptr<Selection::Selection> m_selection;
@@ -2550,6 +2604,22 @@ private:
     Optional<CSSPixelRect> m_caret_hit_test_debug_rect;
 
     mutable StyleUpdateStatistics m_style_update_statistics;
+
+    struct ConnectedNodeCounter {
+        ConnectedNodeCounts counts;
+        bool walk_is_done { false };
+        // A change to the tree threw away what the walk had counted since the last call.
+        bool walk_was_interrupted { false };
+        // The calls that found the walk thrown away. Each one doubles the budget of the calls after it, so a document
+        // whose tree changes between every two calls is still walked to the end, in a few calls.
+        u8 interrupted_walks { 0 };
+    };
+    void count_node_connectedness_change(Node&, bool is_connected);
+    void restart_connected_node_walk();
+    Optional<ConnectedNodeCounter> m_connected_node_counter;
+    // The next node the walk counts, or null before it starts and once it is done.
+    GC::Ptr<Node> m_connected_node_walk_cursor;
+    RenderingPhaseTimings m_rendering_phase_timings;
 
     mutable GC::Ptr<WebIDL::ObservableArray> m_adopted_style_sheets;
 

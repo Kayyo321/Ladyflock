@@ -155,6 +155,8 @@ TEST_CASE(events_round_trip_their_payloads)
             .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
             .is_navigation_request = true,
             .priority = Web::Fetch::Infrastructure::RequestPriority::High,
+            .top_level_document_id = {},
+            .is_top_level_navigation_request = false,
         },
     });
     events.append(Event::NetworkActivity {

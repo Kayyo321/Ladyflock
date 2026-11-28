@@ -313,3 +313,57 @@ dialog::backdrop {
 [hidden] {
     display: none;
 }
+
+/* Nerd Mode (NerdMode.md §5.12). The details are in every card, and only shown while the class is set. */
+:root:not(.nerd-mode) .nerd-only {
+    display: none;
+}
+
+.nerd-extension {
+    margin-top: 8px;
+    font-size: 12px;
+}
+
+.nerd-extension dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px 12px;
+    margin: 0;
+}
+
+.nerd-extension dt {
+    color: var(--muted);
+}
+
+.nerd-extension dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+}
+
+.nerd-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 6px 0 0;
+}
+
+.nerd-badge {
+    padding: 1px 6px;
+    border-radius: 4px;
+    box-shadow: inset 0 0 0 1px var(--separator);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* The success green is under 4.5:1 for small text on a light card, so it only tints the outline, which needs 3:1. */
+.nerd-badge[data-tone="good"] {
+    box-shadow: inset 0 0 0 1px var(--success);
+    color: var(--text);
+}
+
+.nerd-badge[data-tone="warning"] {
+    box-shadow: inset 0 0 0 1px var(--warning);
+    color: var(--warning);
+}

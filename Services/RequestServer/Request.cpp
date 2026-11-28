@@ -650,6 +650,9 @@ NonnullOwnPtr<Request> Request::import(
     request->m_import->body_fd = exported.body.take_fd();
     request->m_import->status_fd = exported.status.take_fd();
     request->m_import->may_rely_on_certificate_exception = exported.may_rely_on_certificate_exception;
+    // NB: The connection was the exporter's to read, while it carried the response. This RequestServer has none.
+    request->m_connection_info = move(exported.connection_info);
+    request->m_did_capture_connection_info = true;
     request->transition_to_state(State::ReadImported);
     return request;
 }
@@ -2050,6 +2053,7 @@ ErrorOr<Requests::ExportedRequest> Request::export_response()
         .reason_phrase = m_reason_phrase,
         .response_headers = m_response_headers->headers(),
         .may_rely_on_certificate_exception = may_rely_on_certificate_exception(),
+        .connection_info = m_connection_info,
         .body = move(body),
         .status = move(status),
     };
@@ -2539,7 +2543,61 @@ void Request::send_headers_to_client()
     auto cache_state = Requests::CacheState::NotCached;
     if (m_cache_status == CacheStatus::ReadFromCache)
         cache_state = m_cache_entry_was_revalidated ? Requests::CacheState::Validated : Requests::CacheState::Local;
+
+    // NB: The connection is read once, while the transfer that carries these headers is still using it. A client that
+    //     adopts the request later gets what was read then.
+    if (!exchange(m_did_capture_connection_info, true) && cache_state == Requests::CacheState::NotCached)
+        m_connection_info = capture_connection_info();
+    if (m_connection_info.has_value())
+        m_client->async_response_connection_info_available(m_request_id, *m_connection_info);
+
     m_client->async_headers_became_available(m_request_id, m_url, m_response_headers->headers(), m_status_code, m_reason_phrase, cache_state, m_http_version);
+}
+
+static bool s_connection_details_enabled;
+
+void Request::set_connection_details_enabled(bool enabled)
+{
+    s_connection_details_enabled = enabled;
+}
+
+Optional<Requests::ResponseConnectionInfo> Request::capture_connection_info() const
+{
+    // A response that no connection of this request carried says nothing about one: one read from the disk cache, a
+    // resource substitution (which has no handle) or a response imported from another RequestServer.
+    if (!s_connection_details_enabled || !m_curl_easy_handle || m_import.has_value() || m_cache_entry_reader.has_value())
+        return {};
+
+    Requests::ResponseConnectionInfo info;
+
+    long http_version = 0;
+    if (curl_easy_getinfo(m_curl_easy_handle, CURLINFO_HTTP_VERSION, &http_version) == CURLE_OK) {
+        switch (http_version) {
+        case CURL_HTTP_VERSION_1_0:
+            info.http_version = Requests::ALPNHttpVersion::Http1_0;
+            break;
+        case CURL_HTTP_VERSION_1_1:
+            info.http_version = Requests::ALPNHttpVersion::Http1_1;
+            break;
+        case CURL_HTTP_VERSION_2_0:
+            info.http_version = Requests::ALPNHttpVersion::Http2_TLS;
+            break;
+        case CURL_HTTP_VERSION_3:
+            info.http_version = Requests::ALPNHttpVersion::Http3;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (auto names = read_tls_session_names(m_curl_easy_handle); names.has_value()) {
+        info.tls_version = move(names->version);
+        info.tls_cipher_suite = move(names->cipher_suite);
+    }
+
+    if (info.http_version == Requests::ALPNHttpVersion::None && !info.tls_version.has_value() && !info.tls_cipher_suite.has_value())
+        return {};
+    return info;
 }
 
 void Request::write_to_disk_cache(ReadonlyBytes bytes)
@@ -2778,7 +2836,10 @@ static u64 saturating_add(u64 left, u64 right)
 
 static bool s_performance_monitor_enabled;
 static u64 s_performance_generation;
-static HashMap<int, HashMap<u64, Requests::NetworkUsage>> s_network_usage;
+static u64 s_network_attribution_epoch;
+// NB: Usage is kept apart by page and attribution epoch, so that the bytes of requests that a document started are
+//     never added to those of the requests its successor started.
+static HashMap<int, Vector<Requests::NetworkUsage>> s_network_usage;
 
 void Request::set_performance_monitor_enabled(bool enabled)
 {
@@ -2792,10 +2853,8 @@ void Request::set_performance_monitor_enabled(bool enabled)
 Vector<Requests::NetworkUsage> Request::take_network_usage()
 {
     Vector<Requests::NetworkUsage> result;
-    for (auto const& client : s_network_usage) {
-        for (auto const& page : client.value)
-            result.append(page.value);
-    }
+    for (auto const& client : s_network_usage)
+        result.extend(client.value);
     s_network_usage.clear();
     return result;
 }
@@ -2804,16 +2863,32 @@ void Request::add_network_usage(Requests::NetworkUsage const& usage)
 {
     if (!s_performance_monitor_enabled || usage.client_id == 0 || (usage.download_bytes == 0 && usage.upload_bytes == 0))
         return;
-    auto& total = s_network_usage.ensure(usage.client_id).ensure(usage.page_id, [&] {
-        return Requests::NetworkUsage { usage.client_id, usage.page_id, 0, 0 };
+    auto& entries = s_network_usage.ensure(usage.client_id);
+    auto index = entries.find_first_index_if([&](auto const& entry) {
+        return entry.page_id == usage.page_id && entry.attribution_epoch == usage.attribution_epoch;
     });
+    if (!index.has_value()) {
+        entries.append({ usage.client_id, usage.page_id, 0, 0, usage.attribution_epoch });
+        index = entries.size() - 1;
+    }
+    auto& total = entries[*index];
     total.download_bytes = saturating_add(total.download_bytes, usage.download_bytes);
     total.upload_bytes = saturating_add(total.upload_bytes, usage.upload_bytes);
 }
 
+void Request::set_network_attribution_epoch(u64 epoch)
+{
+    s_network_attribution_epoch = epoch;
+}
+
+u64 Request::network_attribution_epoch()
+{
+    return s_network_attribution_epoch;
+}
+
 void Request::set_performance_origin(int client_id, u64 page_id)
 {
-    m_performance_origin = { client_id, page_id, 0, 0 };
+    m_performance_origin = { client_id, page_id, 0, 0, s_network_attribution_epoch };
     m_performance_generation = s_performance_generation;
 }
 

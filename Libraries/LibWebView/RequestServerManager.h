@@ -68,6 +68,9 @@ private:
 
     // As last reported by the RequestServer.
     u64 m_disk_cache_size { 0 };
+    bool m_has_reported_disk_cache_size { false };
+    // A RequestServer of a private session, or one whose responses only pass through it, has no disk cache to report.
+    bool m_keeps_disk_cache { false };
 };
 
 struct RequestServerClientConnection;
@@ -112,6 +115,12 @@ public:
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
+
+    // The combined size of the HTTP disk caches, which the size limit applies to, as the RequestServers last reported
+    // them. Nothing until every RequestServer has reported and the caches of sites without one were measured.
+    Optional<u64> measured_disk_cache_size() const;
+    // The limit the combined caches are held to.
+    u64 disk_cache_size_limit() const { return maximum_disk_cache_size(); }
 
     // The process of the client is about to exit for good, such as for a discarded tab. If no other client of its
     // RequestServer is left then, nothing is likely to need that server soon, so it is retired right away.

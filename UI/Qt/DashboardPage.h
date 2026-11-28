@@ -11,12 +11,14 @@
 #include <AK/JsonObject.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
+#include <AK/Time.h>
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <Hub/HubClientEndpoint.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/DashboardStore.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/WebUIPage.h>
 
@@ -45,6 +47,23 @@ public:
 
     Hub::WebUIPageContext const& context() const { return m_context; }
     String const& scope_key() const { return m_scope_key; }
+
+    // Nerd Mode (NerdMode.md §5.11). These are pure, so the payload the board receives can be tested per scope.
+
+    // The scope as the board compares it. The default identity is named "default" by the Hub and empty elsewhere, and
+    // both are the default scope.
+    static NerdScope canonical_nerd_scope(NerdScope);
+    static Optional<NerdScope> canonical_nerd_scope(Optional<NerdScope>);
+    // What a board may see of the browser as a whole. A temporary session's tabs can't be told apart from another
+    // session's of the same identity, so it sees no more than a named identity does.
+    static NerdScopePolicy nerd_policy_for(NerdScope const&, bool is_ephemeral);
+    // The Nerd Mode figures of one Browser Health row. Figures that were not measured are left out.
+    static JsonObject nerd_health_fields(TabNerdSnapshot const&, NerdScopePolicy const&);
+    // The trailing "RAM · PID" pill of an Open Tabs row, or "Zz" for a tab without a renderer.
+    static JsonObject nerd_open_tab_fields(TabNerdSnapshot const&);
+    // The browser summary as the board's scope may see it, with the tab counts of that scope. Nothing while no summary
+    // is collected.
+    static Optional<JsonObject> nerd_browser_telemetry_json(Optional<WebView::BrowserTelemetrySnapshot> const&, NerdScopePolicy const&, NerdTabInventory const&);
 
 private:
     // ^BookmarkStoreObserver
@@ -128,6 +147,9 @@ private:
     void handle_profile_open_private_window(i64 request_id);
     void handle_health_snapshot(i64 request_id);
     void handle_health_discard_tab(i64 request_id, JsonObject const& params);
+    void handle_health_open_process(i64 request_id, JsonObject const& params);
+    void handle_nerd_status(i64 request_id);
+    void handle_nerd_open_task_manager(i64 request_id);
     void handle_media_list(i64 request_id);
     void handle_media_action(i64 request_id, JsonObject const& params);
     void handle_references_list(i64 request_id);
@@ -142,10 +164,34 @@ private:
     void handle_network_refresh(i64 request_id, JsonObject const& params);
     void cancel_in_flight_requests();
 
+    // A tab a handle the board was given stands for. It is found again by its view, and acted on only while it is still
+    // in the board's scope.
+    struct TabTarget {
+        u64 view_id { 0 };
+        // The process hosting its top-level document when the handle was issued, for the link to the Task Manager.
+        Optional<u64> child_id;
+    };
+    // The live tab of a target, or null once it closed, unloaded or left the board's scope.
+    Tab* resolve_tab_target(TabTarget const&) const;
+    bool tab_is_in_scope(Tab const&) const;
+    NerdScopePolicy nerd_policy() const { return nerd_policy_for(m_nerd_scope, is_ephemeral_scope()); }
+
+    // While Nerd Mode figures are asked for, the board holds an interest in its own tab, which counts only while the
+    // tab is shown. It is dropped once the board stops asking.
+    void note_nerd_figures_requested();
+    void expire_nerd_interest_if_unused();
+
     Hub::WebUIPageContext m_context;
     String m_scope_key;
+    NerdScope m_nerd_scope;
     u64 m_handle_nonce { 0 };
-    HashMap<String, u64> m_tab_handles;
+    // NB: Open Tabs and Browser Health refresh on their own, so each has its own handles, and one's refresh never
+    //     expires the other's.
+    HashMap<String, TabTarget> m_tabs_list_handles;
+    HashMap<String, TabTarget> m_health_handles;
+    NerdTelemetry::Interest m_nerd_interest;
+    MonotonicTime m_nerd_figures_requested_at { MonotonicTime::now() };
+    bool m_nerd_expiry_pending { false };
     HashMap<u64, u64> m_in_flight_requests;
     bool m_is_closing { false };
 };

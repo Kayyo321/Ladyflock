@@ -8,6 +8,9 @@
 
 #include <AK/Optional.h>
 #include <AK/kmalloc.h>
+#include <UI/Qt/NerdTelemetry.h>
+#include <UI/Qt/NerdWindowPresentation.h>
+#include <UI/Qt/PlainText.h>
 
 #include <QPointer>
 #include <QToolButton>
@@ -22,7 +25,8 @@ namespace Ladybird {
 class Tab;
 
 // Each side of a shown pair has a bar above its page. The toolbar describes only the focused side, so the bar is where
-// the other side's site shows, and where the person can tell the sides apart.
+// the other side's site shows, and where the person can tell the sides apart. In Nerd Mode it also shows the side's
+// process, memory and frame rate (NerdMode.md §5.3), so the two sides can be compared.
 class PaneBar final : public QWidget {
     Q_OBJECT
 
@@ -52,6 +56,11 @@ public:
     void set_toolbar_in_sidebar(bool);
     void set_partner_title(QString const&);
     void page_changed();
+    // What the Nerd Mode label shows, or nothing while there is none.
+    Optional<String> const& nerd_label() const { return m_nerd_label; }
+    // The Nerd Mode label's tooltip where the position is over the label, for PlainTextEventFilter, which shows every
+    // tooltip of the application.
+    Optional<ToolTipContent> tooltip_at(QPoint) const;
 
     virtual QSize sizeHint() const override;
     virtual QSize minimumSizeHint() const override;
@@ -78,6 +87,15 @@ private:
     void update_loading_timer();
     QRect origin_rect() const;
     QString pending_text() const;
+    int buttons_start() const;
+    // Where the Nerd Mode label shows, in the form that leaves the site room, or nothing where neither form fits.
+    struct NerdLabelPlacement {
+        QRect rect;
+        String text;
+    };
+    Optional<NerdLabelPlacement> nerd_label_placement() const;
+    void update_nerd_telemetry();
+    void update_nerd_interest();
 
     Tab& m_tab;
     State m_state { State::FocusedSide };
@@ -94,6 +112,12 @@ private:
     QTimer* m_loading_timer { nullptr };
     qreal m_opacity { 1 };
     QVariantAnimation* m_fade_in { nullptr };
+
+    NerdTelemetry::Interest m_nerd_interest;
+    // The label in each form, and the full readout for the tooltip, made once a sample rather than at each paint.
+    Optional<String> m_nerd_label;
+    Optional<String> m_nerd_label_without_pid;
+    String m_nerd_tooltip;
 };
 
 }

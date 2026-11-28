@@ -48,6 +48,7 @@ static Optional<String> website_host(String const& website)
 
 void CrashReportsUI::register_interfaces()
 {
+    observe_nerd_mode();
     register_interface("loadReports"sv, [this](auto const&) {
         load_reports();
     });
@@ -71,7 +72,7 @@ void CrashReportsUI::crash_reports_changed()
 static CrashReportsUI::ReportSummary read_report_summary(CrashReportStore const& store, ByteString const& name)
 {
     // Only a stack can show that two reports are the same crash, so every other report gets a row of its own.
-    CrashReportsUI::ReportSummary summary { name, "Unreadable report"_string, {} };
+    CrashReportsUI::ReportSummary summary { name, "Unreadable report"_string, {}, {}, {}, {}, {}, {} };
 
     // A report that cannot be read still counts as waiting, so it gets a row to delete it from.
     auto report = store.saved_report(name);
@@ -85,6 +86,11 @@ static CrashReportsUI::ReportSummary read_report_summary(CrashReportStore const&
         summary.signature = diagnostics.signature();
     summary.process = MUST(String::from_utf8(plain_process_name(diagnostics.header("Process"sv))));
     summary.crashed_at = diagnostics.crashed_at;
+    summary.process_type = diagnostics.header("Process"sv);
+    summary.signal_name = diagnostics.signal.name;
+    summary.signal_number = diagnostics.signal.number;
+    summary.exit_code = diagnostics.header("Exit code"sv);
+    summary.size_in_bytes = report.value().text.length();
     return summary;
 }
 
@@ -98,6 +104,7 @@ void CrashReportsUI::load_reports()
         Vector<String> websites;
         Vector<Optional<String>> website_of_each_report;
         Vector<String> hosts;
+        Vector<ReportSummary> summaries;
     };
 
     auto& store = CrashReportStore::the();
@@ -118,7 +125,9 @@ void CrashReportsUI::load_reports()
         auto cached_summary = m_report_summaries.get(name);
         auto summary = cached_summary.has_value() ? cached_summary.value() : read_report_summary(store, name);
         report_summaries.set(name, summary);
-        auto const& [signature, process, crashed_at] = summary;
+        auto const& signature = summary.signature;
+        auto const& process = summary.process;
+        auto const& crashed_at = summary.crashed_at;
 
         auto index = group_indices.ensure(signature, [&] {
             groups.append({
@@ -129,11 +138,13 @@ void CrashReportsUI::load_reports()
                 .websites = {},
                 .website_of_each_report = {},
                 .hosts = {},
+                .summaries = {},
             });
             return groups.size() - 1;
         });
         auto& group = groups[index];
         group.names.append(name);
+        group.summaries.append(summary);
 
         auto website = store.website(name);
         group.website_of_each_report.append(website);
@@ -195,11 +206,35 @@ void CrashReportsUI::load_reports()
         serialized_group.set("note"sv, note);
         serialized_group.set("includedWebsites"sv, move(included_websites));
 
+        // Nerd Mode's inline details of each report, in the order of the names. Only what the report says is sent.
+        JsonArray serialized_reports;
+        for (size_t i = 0; i < group.names.size(); ++i) {
+            auto const& summary = group.summaries[i];
+            JsonObject report;
+            report.set("name"sv, String::from_utf8_with_replacement_character(group.names[i]));
+            if (!summary.process_type.is_empty())
+                report.set("processType"sv, String::from_utf8_with_replacement_character(summary.process_type));
+            if (!summary.signal_name.is_empty())
+                report.set("signal"sv, String::from_utf8_with_replacement_character(summary.signal_name));
+            if (summary.signal_number.has_value())
+                report.set("signalNumber"sv, *summary.signal_number);
+            if (!summary.exit_code.is_empty())
+                report.set("exitCode"sv, String::from_utf8_with_replacement_character(summary.exit_code));
+            if (summary.crashed_at.has_value())
+                report.set("crashedAt"sv, summary.crashed_at->milliseconds_since_epoch());
+            if (summary.size_in_bytes.has_value())
+                report.set("sizeBytes"sv, static_cast<u64>(*summary.size_in_bytes));
+            serialized_reports.must_append(move(report));
+        }
+        serialized_group.set("reports"sv, move(serialized_reports));
+
         serialized_group.set("isSending"sv, is_sending);
         serialized_group.set("couldNotSend"sv, could_not_send);
         serialized_groups.must_append(move(serialized_group));
     }
 
+    // The list is an array with no room for the flag, so the page hears whether to show its Nerd Mode details first.
+    nerd_mode_changed();
     async_send_message("reportSubmissionState"sv, ReportSubmission::is_configured());
     async_send_message("loadReports"sv, move(serialized_groups));
 }

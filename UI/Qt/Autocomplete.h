@@ -24,7 +24,8 @@ namespace Ladybird {
 class AutocompleteModel;
 class AutocompleteDelegate;
 
-// The suggestions for the address field, listed below the field in its surface, which hosts the list. This is a pure
+// The suggestions for the address field, listed below the field in its surface, which hosts the list, or above it with
+// the field at the bottom of the window. This is a pure
 // view: LocationEdit feeds it rows and a selection from the WebView::Omnibox model, and it reports clicks and
 // outside-click dismissals back.
 class Autocomplete final : public QObject {
@@ -41,6 +42,18 @@ public:
 
     // The suggestions are listed at the end of the host's layout. Without a host, there are none to see.
     void set_host(QWidget* host);
+    // Whether the host lists the suggestions above the field, so the list fits in the room above the field rather than
+    // below it. The suggestions keep their order and their keyboard selection either way.
+    void set_lists_above_anchor(bool);
+
+    // In Nerd Mode, each row ends in a muted tag of where it comes from, and a page from the history with its visits and
+    // decayed score, but only where that history is the field's own browsing scope's (NerdMode.md §5.4B, rule 5).
+    enum class NerdTags : u8 {
+        None,
+        Source,
+        SourceAndHistoryFigures,
+    };
+    void set_nerd_tags(NerdTags);
 
     void show_with_suggestions(Vector<WebView::AutocompleteSuggestion>, Optional<size_t> selected_suggestion_index);
     void set_selected_suggestion(Optional<size_t> suggestion_index);
@@ -66,6 +79,7 @@ private:
     QPointer<QListView> m_list_view;
     AutocompleteModel* m_model { nullptr };
     AutocompleteDelegate* m_delegate { nullptr };
+    bool m_lists_above_anchor { false };
     bool m_is_updating_chrome_style { false };
     bool m_has_pending_chrome_style_update { false };
 };

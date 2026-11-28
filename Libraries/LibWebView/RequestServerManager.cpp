@@ -140,6 +140,7 @@ ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instan
     auto is_private = is_ephemeral ? IsPrivate::Yes : IsPrivate::No;
     auto keeps_disk_cache = !is_ephemeral && (instance.site().has_value() || !uses_site_request_servers());
     auto disk_cache_mode = keeps_disk_cache ? Application::request_server_options().http_disk_cache_mode : HTTPDiskCacheMode::Disabled;
+    instance.m_keeps_disk_cache = disk_cache_mode != HTTPDiskCacheMode::Disabled;
     bool disable_network = !Application::privacy_policy_coordinator().allows_network_egress(instance.session());
     instance.m_network_sandbox_denied = disable_network;
     auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), is_private, disk_cache_mode, disable_network));
@@ -588,9 +589,27 @@ u64 RequestServerManager::maximum_disk_cache_size() const
     return static_cast<u64>(HTTP::compute_maximum_disk_cache_size(disk_space.value().free_bytes, maximum_size));
 }
 
+Optional<u64> RequestServerManager::measured_disk_cache_size() const
+{
+    if (!m_dormant_site_caches.has_value())
+        return {};
+    u64 total_size = 0;
+    for (auto const& [path, cache] : *m_dormant_site_caches)
+        total_size += cache.size;
+    for (auto const& instance : m_instances) {
+        if (!instance->m_keeps_disk_cache)
+            continue;
+        if (!instance->m_has_reported_disk_cache_size)
+            return {};
+        total_size += instance->m_disk_cache_size;
+    }
+    return total_size;
+}
+
 void RequestServerManager::disk_cache_size_changed(RequestServerInstance& instance, u64 size)
 {
     instance.m_disk_cache_size = size;
+    instance.m_has_reported_disk_cache_size = true;
     evict_least_recently_used_cache_entries_if_needed();
 }
 

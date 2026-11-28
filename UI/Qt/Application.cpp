@@ -34,6 +34,7 @@
 #include <LibWebView/NotificationBackend.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/PictureInPictureManager.h>
+#include <LibWebView/PrivacyPolicyCoordinator.h>
 #include <LibWebView/ReportSubmission.h>
 #include <UI/Qt/SystemAppearance.h>
 #if defined(AK_OS_MACOS)
@@ -57,6 +58,8 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BookmarkDialog.h>
 #include <UI/Qt/Bookmarks.h>
+#include <UI/Qt/BrowserTelemetry.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/CompositorLayersWindow.h>
 #include <UI/Qt/DashboardPage.h>
@@ -511,6 +514,7 @@ public:
 
         m_toggle_bookmark_bar_action = create_application_action(*m_application_widget, Application::bookmarks().toggle_bookmark_bar_action(), IncludeActionIcon::No);
         m_toggle_sidebar_action = create_application_action(*m_application_widget, application.toggle_vertical_tabs_expanded_action(), IncludeActionIcon::No);
+        m_toggle_nerd_mode_action = create_application_action(*m_application_widget, application.toggle_nerd_mode_action(), IncludeActionIcon::No);
 
         m_navigate_back_action = create_application_action(*m_application_widget, application.navigate_back_action(), IncludeActionIcon::No);
         m_navigate_forward_action = create_application_action(*m_application_widget, application.navigate_forward_action(), IncludeActionIcon::No);
@@ -685,6 +689,7 @@ private:
     QAction* m_open_inspector_console_action { nullptr };
     QAction* m_toggle_bookmark_bar_action { nullptr };
     QAction* m_toggle_sidebar_action { nullptr };
+    QAction* m_toggle_nerd_mode_action { nullptr };
     QAction* m_open_location_action { nullptr };
     QAction* m_navigate_back_action { nullptr };
     QAction* m_navigate_forward_action { nullptr };
@@ -813,6 +818,7 @@ Hub::UIInfo Application::current_ui_info() const
     info.supports_system_menu_bar = supports_system_menu_bar();
     info.supports_vertical_tabs = supports_vertical_tabs();
     info.supports_new_tab_dashboard = supports_new_tab_dashboard();
+    info.supports_address_bar_position = supports_address_bar_position();
     info.supports_private_browsing_windows = supports_private_browsing_windows();
     info.supports_client_side_window_decorations = supports_client_side_window_decorations();
     info.reports_scroll_momentum = platform_reports_scroll_momentum();
@@ -980,6 +986,8 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
 
     m_settings = make<WebView::Settings>(WebView::Settings::create_from_json(TRY(JsonValue::from_string(state.settings_json))));
     m_data_directory = state.data_directory;
+    m_config_directory = state.config_directory;
+    m_profile_identifier = state.profile_identifier;
     m_uses_sql_database = state.uses_sql_database;
     create_session_store(state.data_directory, state.persists_sessions);
     create_history_store(state.data_directory, state.uses_sql_database);
@@ -1002,6 +1010,9 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
         m_devtools_port = state.devtools_port;
     m_gpu_painting_enabled = state.gpu_painting_enabled;
     m_privacy_network_mode = state.privacy_network_mode;
+    m_web_content_memory_limit_bytes = state.web_content_memory_limit_bytes;
+    // NB: The Hub reads the option and the managed policy, so the hover tag's count follows what it strips.
+    m_browser_options.privacy_strip_tracking_parameters = state.privacy_strips_tracking_parameters;
     m_profile_is_temporary = state.profile_is_temporary;
 #    if defined(AK_OS_MACOS)
     set_profile_application_icon(state.profile_identifier, state.profile_identity, state.profile_is_temporary);
@@ -1091,29 +1102,56 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
 Vector<WebView::ProcessSnapshot> Application::process_snapshots()
 {
     auto snapshots = HubConnection::the().process_snapshots();
+    auto reading = ui_process_reading(m_ui_process_sampler_for_task_manager);
+    WebView::ProcessSnapshot snapshot;
+    snapshot.child_id = NumericLimits<u64>::max();
+    snapshot.pid = reading.pid;
+    snapshot.type = WebView::ProcessType::UI;
+    snapshot.cpu_percent = static_cast<float>(reading.cpu_percent.value_or(0));
+    snapshot.memory_usage_bytes = reading.memory_bytes.value_or(0);
+    snapshots.append(move(snapshot));
+    return snapshots;
+}
 
+WebView::ProcessTelemetryReading Application::ui_process_reading(UIProcessSampler& sampler)
+{
+    auto& process_statistics = sampler.statistics;
     // NB: The Hub knows the processes that it launched. Only this one can always tell how it is doing itself.
-    if (m_ui_process_statistics.processes.is_empty()) {
+    if (process_statistics.processes.is_empty()) {
         auto process_info = make<Core::Platform::ProcessInfo>(Core::System::getpid());
 #    if defined(AK_OS_MACH)
         mach_port_t task_name_port = MACH_PORT_NULL;
         VERIFY(task_get_special_port(mach_task_self(), TASK_NAME_PORT, &task_name_port) == KERN_SUCCESS);
         process_info->task_name_port = Core::MachPort::adopt_right(task_name_port, Core::MachPort::PortRight::Send);
 #    endif
-        m_ui_process_statistics.processes.append(move(process_info));
+        process_statistics.processes.append(move(process_info));
     }
-    if (auto result = Core::Platform::update_process_statistics(m_ui_process_statistics); result.is_error())
-        dbgln("Unable to update the UI's process statistics: {}", result.error());
 
-    auto const& statistics = *m_ui_process_statistics.processes.first();
-    WebView::ProcessSnapshot snapshot;
-    snapshot.child_id = NumericLimits<u64>::max();
-    snapshot.pid = statistics.pid;
-    snapshot.type = WebView::ProcessType::UI;
-    snapshot.cpu_percent = statistics.cpu_percent;
-    snapshot.memory_usage_bytes = statistics.memory_usage_bytes;
-    snapshots.append(move(snapshot));
-    return snapshots;
+    WebView::ProcessTelemetryReading reading {
+        .pid = process_statistics.processes.first()->pid,
+        .type = WebView::ProcessType::UI,
+        .memory_bytes = {},
+        .cpu_percent = {},
+    };
+    // NB: A reading that failed is missing, not the last one again, so the summary marks itself partial (NerdMode.md
+    //     §4.1). The next CPU figure then starts from a new baseline.
+    if (auto result = Core::Platform::update_process_statistics(process_statistics); result.is_error()) {
+        dbgln("Unable to update the UI's process statistics: {}", result.error());
+        sampler.last_reading_at.clear();
+        return reading;
+    }
+
+    auto const& statistics = *process_statistics.processes.first();
+    reading.memory_bytes = statistics.memory_usage_bytes;
+    // NB: The first reading has no earlier one to measure CPU time against, so its figure covers the process's whole
+    //     life rather than the last interval, and is left out. So is one long after the last, as when the summary was
+    //     not asked for in between, as it would average over that whole time.
+    static constexpr auto maximum_cpu_interval = AK::Duration::from_seconds(5);
+    auto now = MonotonicTime::now();
+    if (sampler.last_reading_at.has_value() && now - *sampler.last_reading_at <= maximum_cpu_interval)
+        reading.cpu_percent = static_cast<double>(statistics.cpu_percent);
+    sampler.last_reading_at = now;
+    return reading;
 }
 
 bool Application::has_translator() const { return m_translator != nullptr; }
@@ -1307,10 +1345,51 @@ void Application::show_process_manager()
             return start_appkit_window_drag(*window);
         };
 #endif
+        // Nerd Mode (NerdMode.md §5.14): the tabs' sessions and traffic, which only the UI knows.
+        m_process_manager_window->set_nerd_source({
+            .view_details = [](u64 view_id) -> Optional<ProcessManagerWindow::ViewDetails> {
+                auto* window = Application::the().window_of_view_id(view_id);
+                if (!window)
+                    return {};
+                for (int i = 0; i < window->tab_count(); ++i) {
+                    auto* tab = window->tab_at(i);
+                    if (!tab || !tab->is_loaded() || tab->view().view_id() != view_id)
+                        continue;
+                    auto snapshot = NerdTelemetry::snapshot_for(*tab);
+                    return ProcessManagerWindow::ViewDetails { .scope = snapshot.scope, .performance = snapshot.performance };
+                }
+                return {};
+            },
+            .web_content_memory_limit_bytes = m_web_content_memory_limit_bytes,
+            .set_wants_tab_statistics = [interest = NerdTelemetry::Interest {}](bool wants) mutable {
+                // NB: The Task Manager is a window of its own, so it holds a global interest while it shows Nerd Mode.
+                if (!wants) {
+                    interest.reset();
+                    return;
+                }
+                if (!interest.is_held())
+                    interest = NerdTelemetry::the().register_global_interest(WebView::NerdStatsDemand::TabStats);
+            },
+            .identity_name = [](StringView identity_id) { return NerdTelemetry::identity_name(identity_id); },
+        });
+        m_process_manager_window->set_nerd_mode(NerdTelemetry::the().is_enabled());
+        QObject::connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_mode_toggled, m_process_manager_window.ptr(), [window = m_process_manager_window.ptr()](bool enabled) {
+            window->set_nerd_mode(enabled);
+        });
     }
     m_process_manager_window->show();
     m_process_manager_window->raise();
     m_process_manager_window->activateWindow();
+}
+
+void Application::show_process_in_task_manager(u64 child_id, NerdScope const& requester)
+{
+    // NB: The Task Manager lists every session's processes, so a surface that may not link to it does not open it.
+    if (!nerd_scope_policy(requester.kind).task_manager_links)
+        return;
+    show_process_manager();
+    // NB: The window reports a process it cannot select, which exited or is out of the requester's scope, itself.
+    (void)m_process_manager_window->select_process(child_id, requester);
 }
 
 void Application::create_platform_actions()
@@ -1321,6 +1400,8 @@ void Application::create_platform_actions()
     m_settings = make<WebView::Settings>(WebView::Settings::create_from_json(WebView::Application::settings().serialize_json()));
     m_profile_is_temporary = WebView::Application::profile().is_temporary();
     m_data_directory = WebView::Application::profile().paths().data;
+    m_config_directory = WebView::Application::profile().paths().config;
+    m_profile_identifier = WebView::Application::profile().identifier();
     m_uses_sql_database = WebView::Application::browser_options().disable_sql_database == WebView::DisableSQLDatabase::No;
     create_session_store(m_data_directory, hub.persists_sessions());
     create_history_store(m_data_directory, m_uses_sql_database);
@@ -1337,11 +1418,15 @@ void Application::create_platform_actions()
         m_devtools_port = WebView::Application::browser_options().devtools_port;
     m_gpu_painting_enabled = hub.compositor_gpu_painting_enabled();
     m_privacy_network_mode = WebView::Application::privacy_policy_coordinator().network_mode(WebView::Application::default_session());
+    m_web_content_memory_limit_bytes = WebView::Application::process_manager().web_content_memory_limit();
 
     RemoteDownloads::the().set_downloads(Hub::ConnectionFromUI::downloads());
 #endif
-    if (auto* hub = HubConnection::the_if_connected())
+    if (auto* hub = HubConnection::the_if_connected()) {
         hub->set_settings_from_hub(m_settings->serialize_json());
+        // NB: A surface may have asked for the browser-wide Nerd Mode figures before there was a Hub to tell.
+        BrowserTelemetry::the().hub_connection_did_initialize();
+    }
     m_settings->on_persist = [](JsonValue const& settings) {
         if (auto* hub = HubConnection::the_if_connected())
             hub->send_settings_changes(settings);
@@ -1358,14 +1443,16 @@ void Application::create_platform_actions()
 #endif
     m_web_ui_pages = make<WebUIPages>();
     m_bookmarks = make<Bookmarks>(*m_bookmark_store);
-    m_web_ui_pages->register_page("history"_string, "History"_string, [](u64 web_ui_id, WebView::IsPrivate is_private) -> NonnullOwnPtr<WebUIPage> {
-        return make<HistoryPage>(web_ui_id, is_private);
+    // NB: History and downloads belong to one browsing session and identity, so their pages are made for the context
+    //     the browser bound them to.
+    m_web_ui_pages->register_page("history"_string, "History"_string, [](Hub::WebUIPageContext const& context) -> NonnullOwnPtr<WebUIPage> {
+        return make<HistoryPage>(context);
     });
-    m_web_ui_pages->register_page("downloads"_string, "Downloads"_string, [](u64 web_ui_id, WebView::IsPrivate is_private) -> NonnullOwnPtr<WebUIPage> {
-        return make<DownloadsPage>(web_ui_id, is_private);
+    m_web_ui_pages->register_page("downloads"_string, "Downloads"_string, [](Hub::WebUIPageContext const& context) -> NonnullOwnPtr<WebUIPage> {
+        return make<DownloadsPage>(context);
     });
-    m_web_ui_pages->register_page("version"_string, "Version"_string, [](u64 web_ui_id, WebView::IsPrivate) -> NonnullOwnPtr<WebUIPage> {
-        return make<VersionPage>(web_ui_id);
+    m_web_ui_pages->register_page("version"_string, "Version"_string, [](Hub::WebUIPageContext const& context) -> NonnullOwnPtr<WebUIPage> {
+        return make<VersionPage>(context);
     });
     m_web_ui_pages->register_page("dashboard"_string, "New Tab"_string, [](Hub::WebUIPageContext const& context) -> NonnullOwnPtr<WebUIPage> {
         return make<DashboardPage>(context);
@@ -1420,7 +1507,7 @@ void Application::did_create_event_loop(Core::EventLoop& event_loop)
 #if defined(AK_OS_LINUX)
     Ladybird::initialize_external_url_handler(event_loop);
 #endif
-#if defined(AK_OS_MACOS)
+#if defined(AK_OS_MACOS) && defined(LADYBIRD_HUB_IN_OWN_PROCESS)
     Ladybird::on_scrollbar_track_press_behavior_change([] {
         if (auto* hub = HubConnection::the_if_connected())
             hub->async_ui_info_changed(Application::the().current_ui_info());
@@ -3189,6 +3276,22 @@ URL::URL Application::new_bug_report_url() const
     });
 }
 
+BrowserTelemetry& Application::browser_telemetry()
+{
+    return BrowserTelemetry::the();
+}
+
+void Application::did_receive_browser_telemetry(WebView::BrowserTelemetrySnapshot snapshot)
+{
+#ifdef LADYBIRD_HUB_IN_OWN_PROCESS
+    // NB: The Hub cannot tell that the UI runs apart, so it reports itself as the Browser process.
+    relabel_browser_process_as_hub(snapshot);
+    // NB: The Hub has no reading of this process when it runs apart, so the summary would leave it out.
+    WebView::add_ui_process_reading(snapshot, ui_process_reading(m_ui_process_sampler_for_summary));
+#endif
+    BrowserTelemetry::the().set_snapshot(move(snapshot));
+}
+
 void Application::did_change_gpu_painting(bool enabled)
 {
     m_gpu_painting_enabled = enabled;
@@ -3340,6 +3443,8 @@ QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_
         }
         view_menu->addSeparator();
     }
+    view_menu->addAction(toggle_nerd_mode_action());
+    view_menu->addSeparator();
     view_menu->addAction(create_application_action(*view_menu, application.force_dark_action(), IncludeActionIcon::No));
     view_menu->addMenu(create_application_menu(*view_menu, application.color_scheme_menu()));
     view_menu->addMenu(create_application_menu(*view_menu, application.contrast_menu()));
@@ -3396,6 +3501,7 @@ DEFINE_APP_MENU_GETTER(QAction, toggle_inspector_picker_action);
 DEFINE_APP_MENU_GETTER(QAction, open_inspector_console_action);
 DEFINE_APP_MENU_GETTER(QAction, toggle_bookmark_bar_action);
 DEFINE_APP_MENU_GETTER(QAction, toggle_sidebar_action);
+DEFINE_APP_MENU_GETTER(QAction, toggle_nerd_mode_action);
 DEFINE_APP_MENU_GETTER(QAction, open_location_action);
 DEFINE_APP_MENU_GETTER(QAction, navigate_back_action);
 DEFINE_APP_MENU_GETTER(QAction, navigate_forward_action);

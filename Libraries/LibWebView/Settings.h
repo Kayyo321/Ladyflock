@@ -99,6 +99,15 @@ enum class VerticalTabsPosition : u8 {
     Right,
 };
 
+// Where a browser window's field for typing an address or a search query sits.
+enum class AddressBarPosition : u8 {
+    Top,
+    Bottom,
+};
+
+WEBVIEW_API Optional<AddressBarPosition> address_bar_position_from_string(StringView);
+WEBVIEW_API StringView address_bar_position_to_string(AddressBarPosition);
+
 struct TabSettings {
     bool vertical_tabs_enabled { false };
     bool vertical_tabs_expanded { true };
@@ -169,12 +178,23 @@ enum class ConfigVariableID : u8 {
     RestartStalledConnections,
     DisableHighDynamicRangeSurfaces,
     OfferToTrustSelfSignedCertificates,
+    // What Nerd Mode shows and how often it samples, which only matters while Nerd Mode is on.
+    NerdModeShowToolbarStrip,
+    NerdModeShowTabBadges,
+    NerdModeShowAddressBarStats,
+    NerdModeCollectRendererStats,
+    NerdModeSampleIntervalMs,
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     UpdateCheckInterval,
 #endif
 
     Count,
 };
+
+// The range NerdModeSampleIntervalMs is clamped into.
+static constexpr u32 NERD_MODE_MINIMUM_SAMPLE_INTERVAL_MS = 250;
+static constexpr u32 NERD_MODE_MAXIMUM_SAMPLE_INTERVAL_MS = 5000;
+static constexpr u32 NERD_MODE_DEFAULT_SAMPLE_INTERVAL_MS = 500;
 
 struct ConfigVariableDefinition {
     ConfigVariableID id;
@@ -212,6 +232,10 @@ public:
     virtual void background_networking_settings_changed() { }
     virtual void content_blocker_settings_changed() { }
     virtual void site_scripting_settings_changed() { }
+    // Nerd Mode has its own notification, so turning it on or off rebuilds no theme or style sheet.
+    virtual void nerd_mode_changed() { }
+    // The address field moves without any theme, style sheet or tab layout being rebuilt.
+    virtual void address_bar_position_changed() { }
 
 private:
     WeakPtr<Settings> m_settings;
@@ -229,6 +253,8 @@ struct WEBVIEW_API SettingsData {
     bool m_translation_prefers_higher_quality { false };
 
     Appearance m_appearance;
+    bool m_nerd_mode { false };
+    AddressBarPosition m_address_bar_position { AddressBarPosition::Top };
     ContentSettings m_content_settings;
     TabSettings m_tab_settings;
     BrowsingBehavior m_browsing_behavior;
@@ -310,6 +336,14 @@ public:
     static Appearance parse_appearance(JsonValue const&);
     Appearance const& appearance() const { return m_appearance; }
     void set_appearance(Appearance);
+
+    // Whether the browser shows live technical stats across its tabs, toolbars, popovers and pages.
+    bool nerd_mode() const { return m_nerd_mode; }
+    void set_nerd_mode(bool);
+
+    // Whether every browser window shows its address field at the top or at the bottom.
+    AddressBarPosition address_bar_position() const { return m_address_bar_position; }
+    void set_address_bar_position(AddressBarPosition);
 
     static ContentSettings parse_content_settings(JsonValue const&);
     ContentSettings const& content_settings() const { return m_content_settings; }
@@ -408,6 +442,9 @@ public:
         auto value = config_variable(id).get_integer<T>();
         return value.value_or_lazy_evaluated([&] { return variable.default_value.get_integer<T>().value(); });
     }
+
+    // NerdModeSampleIntervalMs, always within [NERD_MODE_MINIMUM_SAMPLE_INTERVAL_MS, NERD_MODE_MAXIMUM_SAMPLE_INTERVAL_MS].
+    u32 nerd_mode_sample_interval_ms() const;
 
     void add_observer(Badge<SettingsObserver>, SettingsObserver&);
     void remove_observer(Badge<SettingsObserver>, SettingsObserver&);

@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/StdLibExtras.h>
 #include <LibTest/TestCase.h>
 #include <UI/Qt/Menu.h>
 
 #include <QAction>
 #include <QBuffer>
 #include <QImage>
+#include <QKeySequence>
 #include <QMenu>
 #include <QPushButton>
 
@@ -76,4 +78,74 @@ TEST_CASE(extension_page_menu_shows_artwork_or_fallback_and_preserves_literal_la
     auto icon = with_artwork->icon().pixmap(16, 16).toImage();
     EXPECT(!icon.isNull());
     EXPECT(icon.pixelColor(icon.width() / 2, icon.height() / 2) == QColor(Qt::red));
+}
+
+// NerdMode.md §3.4C: Cmd+Option+N on macOS and Ctrl+Alt+N elsewhere, where Qt::CTRL is Cmd and Qt::ALT is Option.
+TEST_CASE(nerd_mode_action_is_checkable_with_its_own_shortcut)
+{
+    QMenu menu;
+    auto action = Ladybird::Action::create_checkable("Nerd Mode"sv, Ladybird::ActionID::ToggleNerdMode, [] { });
+    auto* qaction = Ladybird::create_application_action(menu, *action, Ladybird::IncludeActionIcon::No);
+
+    EXPECT(qaction->isCheckable());
+    EXPECT(qaction->text() == QStringLiteral("Nerd Mode"));
+    EXPECT_EQ(qaction->shortcuts().size(), 1);
+    EXPECT(qaction->shortcut() == QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N));
+}
+
+TEST_CASE(nerd_mode_shortcut_is_not_taken_by_any_other_shortcut)
+{
+    QKeySequence const nerd_mode_shortcut(Qt::CTRL | Qt::ALT | Qt::Key_N);
+
+    // The window and tab shortcuts are set in Application.cpp rather than by action ID.
+    QList<QKeySequence> application_shortcuts = QKeySequence::keyBindings(QKeySequence::StandardKey::New);
+    application_shortcuts.append(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
+    application_shortcuts.append(QKeySequence(Qt::CTRL | Qt::Key_T));
+    application_shortcuts.append(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
+    application_shortcuts.append(QKeySequence::keyBindings(QKeySequence::StandardKey::Close));
+    EXPECT(!application_shortcuts.contains(nerd_mode_shortcut));
+
+    QMenu menu;
+    for (auto id = 0; id <= to_underlying(Ladybird::ActionID::BlockPopUps); ++id) {
+        auto action_id = static_cast<Ladybird::ActionID>(id);
+        if (action_id == Ladybird::ActionID::ToggleNerdMode)
+            continue;
+        auto action = Ladybird::Action::create("Other"sv, action_id, [] { });
+        auto* qaction = Ladybird::create_application_action(menu, *action, Ladybird::IncludeActionIcon::No);
+        if (qaction->shortcuts().contains(nerd_mode_shortcut))
+            FAIL(ByteString::formatted("Action ID {} also takes the Nerd Mode shortcut", id));
+    }
+}
+
+// ApplicationActions::nerd_mode_changed() sets the action's checked state when the setting changes anywhere, such as
+// in about:settings or about:welcome, and triggering the menu item flips the setting.
+TEST_CASE(nerd_mode_menu_item_follows_the_setting_and_flips_it)
+{
+    QMenu menu;
+    bool nerd_mode = false;
+    RefPtr<Ladybird::Action> action;
+    auto settings_changed = [&] { action->set_checked(nerd_mode); };
+    action = Ladybird::Action::create_checkable("Nerd Mode"sv, Ladybird::ActionID::ToggleNerdMode, [&] {
+        nerd_mode = !nerd_mode;
+        settings_changed();
+    });
+    auto* qaction = Ladybird::create_application_action(menu, *action, Ladybird::IncludeActionIcon::No);
+    EXPECT(!qaction->isChecked());
+
+    // A change made elsewhere reaches the menu item.
+    nerd_mode = true;
+    settings_changed();
+    EXPECT(qaction->isChecked());
+    nerd_mode = false;
+    settings_changed();
+    EXPECT(!qaction->isChecked());
+
+    // Choosing the menu item flips the setting, and the item shows the new state.
+    qaction->trigger();
+    EXPECT(nerd_mode);
+    EXPECT(qaction->isChecked());
+    EXPECT(action->checked());
+    qaction->trigger();
+    EXPECT(!nerd_mode);
+    EXPECT(!qaction->isChecked());
 }

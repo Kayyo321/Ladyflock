@@ -35,6 +35,7 @@ pub enum ContextTimer {
     SpareTileEviction,
     TileRasterScratchSurfaceRelease,
     RasterScaleOfZoomSettles,
+    FrameStatsPublication,
 }
 
 /// A timer of the compositor, which fires once after the delay it is set to, until it is set again.

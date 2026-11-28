@@ -62,6 +62,10 @@ private:
     virtual void permission_settings_changed(Web::Permissions::PermissionName) override { broadcast_settings_change(); }
     virtual void background_networking_settings_changed() override { broadcast_settings_change(); }
     virtual void content_blocker_settings_changed() override { broadcast_settings_change(); }
+    // NB: This overrides WebUI's hook too. The page hears of Nerd Mode through its "nerdMode" setting, as the settings
+    //     observer it already is, rather than through a "nerdModeChanged" message of its own.
+    virtual void nerd_mode_changed() override { broadcast_settings_change(); }
+    virtual void address_bar_position_changed() override { broadcast_settings_change(); }
 
     void load_features();
 
@@ -76,6 +80,8 @@ private:
     void set_restore_previous_session(JsonValue const&);
     void set_languages(JsonValue const&);
     void set_appearance(JsonValue const&);
+    void set_nerd_mode(JsonValue const&);
+    void set_address_bar_position(JsonValue const&);
     void set_content_settings(JsonValue const&);
     void reset_host_setting(JsonValue const&);
     void set_tab_settings(JsonValue const&);

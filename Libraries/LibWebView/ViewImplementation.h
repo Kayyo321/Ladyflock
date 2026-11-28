@@ -85,6 +85,7 @@
 #include <LibWebView/Settings.h>
 #include <LibWebView/SpellChecker.h>
 #include <LibWebView/TabIndicators.h>
+#include <LibWebView/TabNerdStats.h>
 #include <LibWebView/TabPerformanceStats.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -287,6 +288,8 @@ public:
     void reset_compositor_layer_raster_counts();
     // The Compositor's remote layers went with its process, so the view asks the new one for another.
     void recreate_remote_layer_after_compositor_reconnect(Badge<WebContentClient>);
+    // A new Compositor process knows no collection of Nerd Mode's frame summary, so the view starts its own again.
+    void restart_compositor_frame_stats_after_compositor_reconnect(Badge<WebContentClient>);
     static ViewImplementation* find_view_showing_remote_layer(u64 remote_layer_id);
 
     // The UI shows a resize of the view along with the page's frame of the new size. A view without a remote layer
@@ -374,6 +377,39 @@ public:
     // Sends the display metadata to every page hosting documents of the tab.
     void set_display_metadata(Optional<u64> display_id, double maximum_frames_per_second, bool screen_shows_high_dynamic_range);
     void set_frame_rate_capped(bool);
+
+    // Nerd Mode (NerdMode.md §4). The UI says what its surfaces show of this view, and each change starts a collection
+    // under a generation the UI minted, which the pages hosting the view's documents hear of. A sample carries that
+    // generation and the document it describes, and the view keeps only samples of the current collection that describe
+    // its top-level traversable's active document. A demand of None ends the collection and drops what was kept.
+    NerdStatsDemand nerd_stats_demand() const { return m_nerd_stats_demand; }
+    u64 nerd_stats_generation() const { return m_nerd_stats_generation; }
+    bool wants_nerd_stats(NerdStatsDemand kind) const { return has_flag(m_nerd_stats_demand, kind); }
+    void set_nerd_stats_demand(NerdStatsDemand, u64 generation);
+    // The source that a sample the browser takes itself carries, like the compositor's, or nothing when the view has no
+    // collection or no document.
+    Optional<NerdStatsSource> current_nerd_stats_source() const;
+    bool accepts_nerd_stats(NerdStatsSource const&, NerdStatsDemand kind) const;
+    void did_receive_navigation_stats(NerdStatsSource const&, TabNavigationStats);
+    void did_receive_renderer_nerd_stats(NerdStatsSource const&, RendererNerdStats);
+    void did_receive_compositor_frame_stats(NerdStatsSource const&, Compositing::CompositorFrameStats);
+    // The compositor's summary of the frames of a compositor context, under the collection the view started there. Only
+    // the collection the view runs now, on the context of the page that displays it, is taken; it then describes the
+    // active document, which a new document starts a new collection for.
+    void did_update_compositor_frame_stats(Badge<CompositorPresentationClient>, Web::CompositorContextId, u64 collection_id, Compositing::CompositorFrameStats);
+    // Drops every kept sample, as when the active document is replaced or goes away with a crash, and tells
+    // on_nerd_stats_cleared while a collection runs, so the UI drops what it holds too.
+    void clear_nerd_stats();
+
+    template<typename Stats>
+    struct NerdStatsSample {
+        NerdStatsSource source;
+        Stats stats;
+    };
+    // The latest samples kept, which go to a consumer that starts watching.
+    Optional<NerdStatsSample<TabNavigationStats>> latest_navigation_stats() const;
+    Optional<NerdStatsSample<RendererNerdStats>> latest_renderer_nerd_stats() const;
+    Optional<NerdStatsSample<Compositing::CompositorFrameStats>> latest_compositor_frame_stats() const;
 
     struct ScreenRects {
         Vector<Web::DevicePixelRect> rects;
@@ -734,6 +770,10 @@ public:
 
     Function<void()> on_ready_to_paint;
     Function<void(TabPerformanceStats const&)> on_performance_stats;
+    Function<void(NerdStatsSource const&, TabNavigationStats const&)> on_navigation_stats;
+    Function<void(NerdStatsSource const&, RendererNerdStats const&)> on_renderer_nerd_stats;
+    Function<void(NerdStatsSource const&, Compositing::CompositorFrameStats const&)> on_compositor_frame_stats;
+    Function<void()> on_nerd_stats_cleared;
     Function<void(Compositing::CompositorLayersDescription const&)> on_compositor_layers_change;
     Function<String(Web::HTML::ActivateTab, Web::HTML::WebViewHints, CanonicalTraversable&)> on_new_web_view;
     Function<void()> on_activate_tab;
@@ -1083,6 +1123,22 @@ protected:
     bool m_frame_rate_capped { false };
     bool m_scales_frames_to_fit { false };
 
+    template<typename Stats>
+    Optional<NerdStatsSample<Stats>> current_nerd_stats_sample(Optional<NerdStatsSample<Stats>> const&) const;
+    NerdStatsDemand m_nerd_stats_demand { NerdStatsDemand::None };
+    u64 m_nerd_stats_generation { 0 };
+    Optional<NerdStatsSample<TabNavigationStats>> m_navigation_stats;
+    Optional<NerdStatsSample<RendererNerdStats>> m_renderer_nerd_stats;
+    Optional<NerdStatsSample<Compositing::CompositorFrameStats>> m_compositor_frame_stats;
+    // Starts a new collection of the compositor's frame summary on the displaying page's context while Compositor is asked
+    // for, and stops the one that runs otherwise.
+    void update_compositor_frame_stats_collection();
+    struct CompositorFrameStatsCollection {
+        Web::CompositorContextId context_id;
+        u64 id { 0 };
+    };
+    Optional<CompositorFrameStatsCollection> m_compositor_frame_stats_collection;
+
     u64 m_context_menu_request_id { 0 };
     RefPtr<WebContentPage> m_media_context_menu_page;
 
@@ -1420,6 +1476,7 @@ protected:
     u64 m_next_navigation_listener_id { 1 };
 
     Vector<BlockedResource> m_blocked_resources;
+    u32 m_blocked_request_count { 0 };
 
     enum class NodePickerRequestType : u8 {
         Hovered,

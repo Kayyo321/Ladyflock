@@ -38,6 +38,22 @@ using AutocompleteQueryID = u64;
 
 static constexpr auto default_autocomplete_suggestion_limit = 8uz;
 
+// The history a location bar suggests from and keeps its choices in: that of its window's identity, or none at all. A
+// private window, an identity that keeps no history, and a window whose identity is not known yet get none, so they
+// never see the history of another scope.
+struct WEBVIEW_API AutocompleteHistoryScope {
+    static AutocompleteHistoryScope none() { return {}; }
+    static AutocompleteHistoryScope default_identity();
+    // An empty identity is one not known yet, and gets no history.
+    static AutocompleteHistoryScope for_identity(StringView identity_id, IsPrivate, bool persists_history);
+
+    bool has_history() const { return identity_id.has_value(); }
+    bool operator==(AutocompleteHistoryScope const&) const = default;
+
+    // The canonical identity, "default" for the default one.
+    Optional<String> identity_id;
+};
+
 enum class AutocompleteSuggestionSource {
     LiteralURL,
     WebUI,
@@ -79,6 +95,11 @@ struct WEBVIEW_API AutocompleteSuggestion {
     bool is_verbatim { false };
     bool can_be_automatically_selected { true };
     bool can_be_inline_completed { false };
+    // What the history query found of a page it has a row for, for Nerd Mode to show beside the suggestion: its visits,
+    // and its visit score decayed to the time of the query. Nothing ranks by these; they are carried, so that showing
+    // them needs no lookup of each row. Absent for a row the history does not have, such as an origin made from pages.
+    Optional<i64> history_visit_count {};
+    Optional<double> history_decayed_visit_score {};
 };
 
 struct AutocompleteMatchRange {
@@ -150,7 +171,9 @@ class WEBVIEW_API Autocomplete : public Weakable<Autocomplete>
 public:
     AK_ALLOC_WITH_KMALLOC;
 
+    // A window that is not private reads the default identity's history until it is given its own scope.
     Autocomplete(AutocompleteHost&, IsPrivate);
+    Autocomplete(AutocompleteHost&, IsPrivate, AutocompleteHistoryScope);
     virtual ~Autocomplete() override;
 
     Function<void(AutocompleteQueryID, Vector<AutocompleteSuggestion>, AutocompleteResultKind)> on_autocomplete_query_complete;
@@ -159,6 +182,10 @@ public:
     void query_autocomplete_engine(AutocompleteQueryID, String, size_t max_suggestions = default_autocomplete_suggestion_limit, Vector<AutocompleteSuggestion> additional_suggestions = {});
     void cancel_pending_query();
     void record_engagement(OmniboxEngagement);
+
+    // A private window always has none, whatever it is given.
+    void set_history_scope(AutocompleteHistoryScope);
+    AutocompleteHistoryScope const& history_scope() const { return m_history_scope; }
 
 private:
     virtual void search_engine_settings_changed() override;
@@ -174,6 +201,7 @@ private:
 
     AutocompleteHost& m_host;
     IsPrivate m_is_private { IsPrivate::No };
+    AutocompleteHistoryScope m_history_scope;
     u64 m_service_client_id { 0 };
     Optional<AutocompleteQueryID> m_query_id;
     String m_query;

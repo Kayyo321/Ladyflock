@@ -439,7 +439,8 @@
 
 .health-figures {
     display: flex;
-    gap: 22px;
+    flex-wrap: wrap;
+    gap: 6px 22px;
     margin: 0;
 }
 
@@ -459,7 +460,7 @@
 
 .dash-card[data-tier="compact"] .health-figures {
     align-items: baseline;
-    gap: 16px;
+    gap: 4px 16px;
 }
 
 .dash-card[data-tier="compact"] .health-figure {

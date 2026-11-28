@@ -1,0 +1,68 @@
+// Copyright (c) 2026-present, the Ladybird developers.
+//
+// SPDX-License-Identifier: BSD-2-Clause
+
+// NB: The IPC compiler cannot check that each struct here lists every field of its C++ type. A field left out
+//     here does not cross IPC.
+
+#include <LibWebCommon/WebView/NerdStats.h>
+
+[ExistingCpp, Flags]
+enum WebView::NerdStatsDemand : u8 {
+    None = 0,
+    TabStats = 1,
+    BrowserSummary = 2,
+    Navigation = 4,
+    Renderer = 8,
+    Compositor = 16,
+}
+
+[ExistingCpp]
+struct WebView::NerdStatsSource {
+    Web::HTML::CrossProcessId navigable_id;
+    Web::HTML::CrossProcessId document_id;
+    u64 generation;
+}
+
+[ExistingCpp]
+struct WebView::TabNavigationStats {
+    Optional<u32> http_status_code;
+    [MaxBytes=64] String http_protocol;
+    Optional<Requests::CacheState> cache_state;
+    Optional<String> tls_version;
+    Optional<String> tls_cipher_suite;
+    Optional<Requests::RequestTimingInfo> document_timing;
+    Optional<u32> dom_content_loaded_ms;
+    Optional<u32> load_event_ms;
+    u32 total_requests;
+    u32 failed_requests;
+    u32 cached_requests;
+    u64 encoded_body_bytes;
+    Optional<u64> decoded_bytes;
+    [MaxBytes=64] String dns_mode;
+    bool is_partial;
+}
+
+[ExistingCpp]
+struct WebView::RendererNerdStats {
+    u64 gc_live_cell_bytes;
+    u64 gc_external_bytes;
+    u64 gc_allocated_since_last_gc;
+    u64 gc_threshold_bytes;
+    u64 gc_total_collections;
+    u64 gc_last_pause_microseconds;
+    u64 gc_allocation_bytes_per_second;
+    u32 dom_node_count;
+    u32 dom_element_count;
+    u32 stylesheet_count;
+    u32 iframe_count;
+    u32 active_animations_count;
+    u32 last_style_recalc_microseconds;
+    u32 last_layout_microseconds;
+    u32 last_paint_record_microseconds;
+    [MaxBytes=64] String quirks_mode;
+    [MaxBytes=256] String character_encoding;
+    [MaxBytes=256] String content_type;
+    Gfx::IntSize viewport_css_size;
+    bool is_partial;
+}

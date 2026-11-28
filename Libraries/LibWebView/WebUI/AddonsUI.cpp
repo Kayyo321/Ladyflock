@@ -29,6 +29,39 @@ static Extensions::ExtensionManager* manager()
     return Application::default_session().extension_manager.ptr();
 }
 
+static JsonArray string_array(ReadonlySpan<String> values);
+
+// The manager's summary, with what Nerd Mode shows of each extension added: its manifest version, the API permissions
+// it requests and the manifest keys it uses, which the page checks against the support matrix the summary carries.
+static JsonObject page_summary_json(Extensions::ExtensionManager const& ext_mgr)
+{
+    auto summary = ext_mgr.summary_json();
+    auto list = summary.get_array("extensions"sv);
+    if (!list.has_value())
+        return summary;
+    for (auto& value : list->values()) {
+        if (!value.is_object())
+            continue;
+        auto& item = value.as_object();
+        auto id = item.get_string("extension_id"sv);
+        if (!id.has_value())
+            continue;
+        auto extension = ext_mgr.extension_by_id(*id);
+        if (!extension.has_value())
+            continue;
+        auto const& manifest = extension->manifest;
+        item.set("manifest_version"sv, to_underlying(manifest.manifest_version()));
+        item.set("api_permissions"sv, string_array(manifest.permissions().span()));
+        item.set("optional_api_permissions"sv, string_array(manifest.optional_permissions().span()));
+        item.set("optional_host_permission_count"sv, manifest.optional_host_permissions().size());
+        item.set("manifest_keys"sv, string_array(manifest.top_level_keys().span()));
+        item.set("has_background"sv, manifest.background().has_value());
+        item.set("has_action"sv, manifest.action().has_value());
+        item.set("has_sidebar"sv, manifest.sidebar_action().has_value());
+    }
+    return summary;
+}
+
 Extensions::ExtensionManager* AddonsUI::extension_manager() const
 {
     if (!has_client() || client().session().is_private() == IsPrivate::Yes)
@@ -48,6 +81,7 @@ AddonsUI::~AddonsUI()
 
 void AddonsUI::register_interfaces()
 {
+    observe_nerd_mode();
     register_interface("getInstalledExtensions"sv, [this](auto const& data) { get_installed_extensions(data); });
     register_interface("setExtensionEnabled"sv, [this](auto const& data) { set_extension_enabled(data); });
     register_interface("removeExtension"sv, [this](auto const& data) { remove_extension(data); });
@@ -70,6 +104,8 @@ void AddonsUI::register_interfaces()
 
 void AddonsUI::get_installed_extensions(JsonValue const&)
 {
+    // The page knows whether to show its Nerd Mode details before the extensions arrive.
+    nerd_mode_changed();
     auto* ext_mgr = extension_manager();
     if (!ext_mgr) {
         JsonObject response;
@@ -77,7 +113,7 @@ void AddonsUI::get_installed_extensions(JsonValue const&)
         async_send_message("installedExtensions"_string, JsonValue(move(response)));
         return;
     }
-    async_send_message("installedExtensions"_string, JsonValue(ext_mgr->summary_json()));
+    async_send_message("installedExtensions"_string, JsonValue(page_summary_json(*ext_mgr)));
 }
 
 void AddonsUI::set_extension_enabled(JsonValue const& data)
@@ -94,7 +130,7 @@ void AddonsUI::set_extension_enabled(JsonValue const& data)
     if (auto err = ext_mgr->set_extension_enabled(*id, *enabled); err.is_error())
         resp.set("error"sv, MUST(String::formatted("{}", err.error())));
     else
-        resp.set("summary"sv, ext_mgr->summary_json());
+        resp.set("summary"sv, page_summary_json(*ext_mgr));
     async_send_message("extensionStateUpdated"_string, JsonValue(move(resp)));
 }
 
@@ -111,7 +147,7 @@ void AddonsUI::remove_extension(JsonValue const& data)
     if (auto err = ext_mgr->remove_extension(*id); err.is_error())
         resp.set("error"sv, MUST(String::formatted("{}", err.error())));
     else
-        resp.set("summary"sv, ext_mgr->summary_json());
+        resp.set("summary"sv, page_summary_json(*ext_mgr));
     async_send_message("extensionRemoved"_string, JsonValue(move(resp)));
 }
 
@@ -135,7 +171,7 @@ void AddonsUI::set_extension_site_access(JsonValue const& data)
     if (auto err = ext_mgr->set_site_access(*id, allow_all, move(host_copy), grant); err.is_error())
         resp.set("error"sv, MUST(String::formatted("{}", err.error())));
     else
-        resp.set("summary"sv, ext_mgr->summary_json());
+        resp.set("summary"sv, page_summary_json(*ext_mgr));
     async_send_message("extensionSiteAccessUpdated"_string, JsonValue(move(resp)));
 }
 
@@ -460,7 +496,7 @@ void AddonsUI::approve_install(JsonValue const& data)
         (void)ext_mgr->cancel_install(*token);
     } else {
         m_pending_tokens.remove(*token);
-        resp.set("summary"sv, ext_mgr->summary_json());
+        resp.set("summary"sv, page_summary_json(*ext_mgr));
     }
     async_send_message("installCompleted"_string, JsonValue(move(resp)));
 }
@@ -487,7 +523,7 @@ void AddonsUI::stage_manual_update(JsonValue const& data)
                 JsonObject out;
                 out.set("up_to_date"sv, true);
                 if (auto* ext_mgr = extension_manager())
-                    out.set("summary"sv, ext_mgr->summary_json());
+                    out.set("summary"sv, page_summary_json(*ext_mgr));
                 async_send_message("updateStaged"_string, JsonValue(move(out)));
                 return;
             }
@@ -502,7 +538,7 @@ void AddonsUI::send_update_error(String const& message_name, StringView error)
     JsonObject out;
     out.set("error"sv, MUST(String::from_utf8(error)));
     if (auto* ext_mgr = extension_manager())
-        out.set("summary"sv, ext_mgr->summary_json());
+        out.set("summary"sv, page_summary_json(*ext_mgr));
     async_send_message(message_name, JsonValue(move(out)));
 }
 
@@ -530,7 +566,12 @@ void AddonsUI::check_for_updates(JsonValue const&)
             failed.must_append(extension.has_value() ? extension->manifest.name() : id);
         }
         out.set("failed"sv, move(failed));
-        out.set("summary"sv, ext_mgr->summary_json());
+        // By ID too, so that the page can tell which extension's check failed rather than which name.
+        JsonArray failed_ids;
+        for (auto const& id : result.failed_extension_ids)
+            failed_ids.must_append(id);
+        out.set("failed_ids"sv, move(failed_ids));
+        out.set("summary"sv, page_summary_json(*ext_mgr));
         self->async_send_message("updatesChecked"_string, JsonValue(move(out)));
     });
 }
@@ -581,7 +622,7 @@ void AddonsUI::stage_next_update(NonnullRefPtr<BulkUpdateStaging> staging)
         JsonObject out;
         out.set("updates"sv, move(staging->staged));
         out.set("errors"sv, move(staging->errors));
-        out.set("summary"sv, ext_mgr->summary_json());
+        out.set("summary"sv, page_summary_json(*ext_mgr));
         async_send_message("updatesStaged"_string, JsonValue(move(out)));
         return;
     }
@@ -644,7 +685,7 @@ void AddonsUI::approve_updates(JsonValue const& data)
     JsonObject out;
     out.set("updated"sv, move(updated));
     out.set("errors"sv, move(errors));
-    out.set("summary"sv, ext_mgr->summary_json());
+    out.set("summary"sv, page_summary_json(*ext_mgr));
     async_send_message("updatesCompleted"_string, JsonValue(move(out)));
 }
 
@@ -677,7 +718,7 @@ void AddonsUI::approve_update(JsonValue const& data)
         (void)ext_mgr->cancel_install(*token);
     } else {
         m_pending_tokens.remove(*token);
-        resp.set("summary"sv, ext_mgr->summary_json());
+        resp.set("summary"sv, page_summary_json(*ext_mgr));
     }
     async_send_message("updateCompleted"_string, JsonValue(move(resp)));
 }
@@ -719,7 +760,7 @@ JsonValue AddonsUI::handle_command_for_testing(StringView name, JsonValue const&
         return JsonValue {};
 
     if (name == "getInstalledExtensions"sv)
-        return JsonValue(ext_mgr->summary_json());
+        return JsonValue(page_summary_json(*ext_mgr));
     if (name == "getSupportMatrix"sv)
         return JsonValue(Web::Extensions::SupportMatrix::to_json());
     if (name == "setExtensionEnabled"sv && data.is_object()) {
@@ -730,7 +771,7 @@ JsonValue AddonsUI::handle_command_for_testing(StringView name, JsonValue const&
             if (auto err = ext_mgr->set_extension_enabled(*id, *enabled); err.is_error())
                 out.set("error"sv, MUST(String::formatted("{}", err.error())));
             else
-                out.set("summary"sv, ext_mgr->summary_json());
+                out.set("summary"sv, page_summary_json(*ext_mgr));
         }
         return JsonValue(move(out));
     }
@@ -741,7 +782,7 @@ JsonValue AddonsUI::handle_command_for_testing(StringView name, JsonValue const&
             if (auto err = ext_mgr->remove_extension(*id); err.is_error())
                 out.set("error"sv, MUST(String::formatted("{}", err.error())));
             else
-                out.set("summary"sv, ext_mgr->summary_json());
+                out.set("summary"sv, page_summary_json(*ext_mgr));
         }
         return JsonValue(move(out));
     }

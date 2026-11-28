@@ -218,6 +218,12 @@ ApplicationActions::ApplicationActions(PageOptions const& options)
     });
     m_toggle_menu_bar_action->set_checked(Application::settings().appearance().show_menu_bar);
 
+    m_toggle_nerd_mode_action = Action::create_checkable("Nerd Mode"sv, ActionID::ToggleNerdMode, [] {
+        auto& settings = Application::settings();
+        settings.set_nerd_mode(!settings.nerd_mode());
+    });
+    m_toggle_nerd_mode_action->set_checked(Application::settings().nerd_mode());
+
     m_navigate_back_action = Action::create("Back"sv, ActionID::NavigateBack, on_active_view([](RemoteView& view) {
         view.traverse_the_history_by_delta(-1);
     }));
@@ -454,6 +460,11 @@ void ApplicationActions::config_variable_changed(WebView::ConfigVariableID varia
         m_debug_menu->set_visible(settings.config_variable_as_bool(WebView::ConfigVariableID::ShowAdvancedDebugMenu));
     if (variable == WebView::ConfigVariableID::ShowTabPerformanceMonitor)
         m_show_tab_performance_monitor_action->set_checked(settings.config_variable_as_bool(WebView::ConfigVariableID::ShowTabPerformanceMonitor));
+}
+
+void ApplicationActions::nerd_mode_changed()
+{
+    m_toggle_nerd_mode_action->set_checked(Application::settings().nerd_mode());
 }
 
 }

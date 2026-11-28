@@ -39,6 +39,9 @@ static constexpr auto INTERFACE_THEME_KEY = "interfaceTheme"sv;
 static constexpr auto WEBSITE_COLOR_SCHEME_KEY = "websiteColorScheme"sv;
 static constexpr auto COLOR_THEME_KEY = "colorTheme"sv;
 
+static constexpr auto NERD_MODE_KEY = "nerdMode"sv;
+static constexpr auto ADDRESS_BAR_POSITION_KEY = "addressBarPosition"sv;
+
 static constexpr auto WINDOW_SETTINGS_KEY = "window"sv;
 static constexpr auto WINDOW_POSITION_KEY = "position"sv;
 static constexpr auto WINDOW_X_KEY = "x"sv;
@@ -222,6 +225,46 @@ static auto const& CONFIG_VARIABLE_DEFINITIONS = *new Array<ConfigVariableDefini
         .default_value = false,
         .array_element_type = {},
     },
+    {
+        .id = ConfigVariableID::NerdModeShowToolbarStrip,
+        .name = "nerd_mode.show_toolbar_strip"sv,
+        .title = "Nerd mode: show the telemetry strip"sv,
+        .description = "While Nerd mode is on, show the strip of live CPU, memory, network and frame rate telemetry at the bottom of the toolbar in every window."sv,
+        .default_value = true,
+        .array_element_type = {},
+    },
+    {
+        .id = ConfigVariableID::NerdModeShowTabBadges,
+        .name = "nerd_mode.show_tab_badges"sv,
+        .title = "Nerd mode: show memory on tabs"sv,
+        .description = "While Nerd mode is on, show each tab's memory use on the tab itself, or a thin pressure line on tabs too narrow for it."sv,
+        .default_value = true,
+        .array_element_type = {},
+    },
+    {
+        .id = ConfigVariableID::NerdModeShowAddressBarStats,
+        .name = "nerd_mode.show_address_bar_stats"sv,
+        .title = "Nerd mode: show page stats in the address bar"sv,
+        .description = "While Nerd mode is on, show the page's protocol, response status and load time in the address bar."sv,
+        .default_value = true,
+        .array_element_type = {},
+    },
+    {
+        .id = ConfigVariableID::NerdModeCollectRendererStats,
+        .name = "nerd_mode.collect_renderer_stats"sv,
+        .title = "Nerd mode: collect renderer stats"sv,
+        .description = "While Nerd mode is on, collect DOM, garbage collector, style, layout and paint stats from the pages on screen."sv,
+        .default_value = true,
+        .array_element_type = {},
+    },
+    {
+        .id = ConfigVariableID::NerdModeSampleIntervalMs,
+        .name = "nerd_mode.sample_interval_ms"sv,
+        .title = "Nerd mode: sampling interval"sv,
+        .description = "How often Nerd mode samples CPU, memory and network use, in milliseconds. Between 250 and 5000."sv,
+        .default_value = NERD_MODE_DEFAULT_SAMPLE_INTERVAL_MS,
+        .array_element_type = {},
+    },
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
     {
         .id = ConfigVariableID::UpdateCheckInterval,
@@ -268,6 +311,26 @@ StringView crash_report_sending_to_string(CrashReportSending crash_report_sendin
         return "ask"sv;
     case CrashReportSending::NeverSend:
         return "never"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+Optional<AddressBarPosition> address_bar_position_from_string(StringView string)
+{
+    if (string == "top"sv)
+        return AddressBarPosition::Top;
+    if (string == "bottom"sv)
+        return AddressBarPosition::Bottom;
+    return {};
+}
+
+StringView address_bar_position_to_string(AddressBarPosition position)
+{
+    switch (position) {
+    case AddressBarPosition::Top:
+        return "top"sv;
+    case AddressBarPosition::Bottom:
+        return "bottom"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -443,10 +506,27 @@ static bool config_variable_value_is_valid(ConfigVariableDefinition const& varia
             && value.get_double_with_precision_loss() == size;
     }
 
+    // NB: A whole number of milliseconds outside the range is clamped into it, by normalized_config_variable_value().
+    if (variable.id == ConfigVariableID::NerdModeSampleIntervalMs) {
+        auto milliseconds = value.get_i64();
+        return milliseconds.has_value() && value.get_double_with_precision_loss().value() == static_cast<double>(*milliseconds);
+    }
+
     if (variable.default_value.is_array() && variable.array_element_type.has_value())
         return json_array_contains_only_type(value.as_array(), *variable.array_element_type);
 
     return true;
+}
+
+// What a valid value is stored as.
+static JsonValue normalized_config_variable_value(ConfigVariableDefinition const& variable, JsonValue value)
+{
+    if (variable.id == ConfigVariableID::NerdModeSampleIntervalMs) {
+        auto milliseconds = clamp(value.get_i64().value(), static_cast<i64>(NERD_MODE_MINIMUM_SAMPLE_INTERVAL_MS), static_cast<i64>(NERD_MODE_MAXIMUM_SAMPLE_INTERVAL_MS));
+        return static_cast<u32>(milliseconds);
+    }
+
+    return value;
 }
 
 void Settings::load_from_json(JsonValue const& json_value)
@@ -471,6 +551,13 @@ void Settings::load_from_json(JsonValue const& json_value)
 
     if (auto appearance = json.get(APPEARANCE_KEY); appearance.has_value())
         m_appearance = parse_appearance(*appearance);
+
+    m_nerd_mode = json.get_bool(NERD_MODE_KEY).value_or(false);
+
+    // NB: A missing, mistyped or unknown position, such as one written by a later version, puts the field at the top.
+    m_address_bar_position = AddressBarPosition::Top;
+    if (auto position = json.get_string(ADDRESS_BAR_POSITION_KEY); position.has_value())
+        m_address_bar_position = address_bar_position_from_string(*position).value_or(AddressBarPosition::Top);
 
     if (auto content_settings = json.get(CONTENT_SETTINGS_KEY); content_settings.has_value())
         m_content_settings = parse_content_settings(*content_settings);
@@ -621,7 +708,7 @@ void Settings::load_from_json(JsonValue const& json_value)
         for (auto const& variable : config_variable_definitions()) {
             if (auto value = config_variables->get(variable.name); value.has_value()) {
                 if (config_variable_value_is_valid(variable, *value))
-                    m_config_variables[static_cast<size_t>(variable.id)] = *value;
+                    m_config_variables[static_cast<size_t>(variable.id)] = normalized_config_variable_value(variable, *value);
             }
         }
     }
@@ -637,6 +724,8 @@ Settings Settings::create_from_json(JsonValue const& json)
 void Settings::replace_with_json(JsonValue const& json, PersistChange persist_change)
 {
     auto previous_config_variables = m_config_variables;
+    auto previous_nerd_mode = m_nerd_mode;
+    auto previous_address_bar_position = m_address_bar_position;
     auto previous_settings = serialize_json();
 
     // NB: Loading only sets what the JSON has, so what it leaves out must go back to its default first.
@@ -669,6 +758,9 @@ void Settings::replace_with_json(JsonValue const& json, PersistChange persist_ch
     auto dns_settings_changed = changed(DNS_SETTINGS_KEY);
     auto background_networking_settings_changed = changed(BACKGROUND_NETWORKING_KEY);
     auto content_blocker_settings_changed = changed(CONTENT_BLOCKERS_KEY);
+    // NB: A change made here comes back from the Hub with the value it already has, which is no change.
+    auto nerd_mode_changed = m_nerd_mode != previous_nerd_mode;
+    auto address_bar_position_changed = m_address_bar_position != previous_address_bar_position;
 
     Vector<Web::Permissions::PermissionName> changed_site_permissions;
     for (auto name : Web::Permissions::PERMISSION_NAMES) {
@@ -707,6 +799,10 @@ void Settings::replace_with_json(JsonValue const& json, PersistChange persist_ch
             observer.background_networking_settings_changed();
         if (content_blocker_settings_changed)
             observer.content_blocker_settings_changed();
+        if (nerd_mode_changed)
+            observer.nerd_mode_changed();
+        if (address_bar_position_changed)
+            observer.address_bar_position_changed();
     }
 
     for (auto const& variable : config_variable_definitions()) {
@@ -876,6 +972,8 @@ JsonValue Settings::serialize_json() const
     appearance.set(WEBSITE_COLOR_SCHEME_KEY, theme_preference_to_string(m_appearance.website_color_scheme));
     appearance.set(COLOR_THEME_KEY, color_theme_to_string(m_appearance.color_theme));
     settings.set(APPEARANCE_KEY, move(appearance));
+    settings.set(NERD_MODE_KEY, m_nerd_mode);
+    settings.set(ADDRESS_BAR_POSITION_KEY, address_bar_position_to_string(m_address_bar_position));
 
     JsonObject zoom_per_host;
     for (auto const& [host, zoom_level] : m_content_settings.zoom_per_host)
@@ -1160,6 +1258,28 @@ void Settings::set_translation_prefers_higher_quality(bool translation_prefers_h
 {
     m_translation_prefers_higher_quality = translation_prefers_higher_quality;
     persist_settings();
+}
+
+void Settings::set_nerd_mode(bool nerd_mode)
+{
+    if (m_nerd_mode == nerd_mode)
+        return;
+    m_nerd_mode = nerd_mode;
+    persist_settings();
+
+    for (auto& observer : m_observers)
+        observer.nerd_mode_changed();
+}
+
+void Settings::set_address_bar_position(AddressBarPosition position)
+{
+    if (m_address_bar_position == position)
+        return;
+    m_address_bar_position = position;
+    persist_settings();
+
+    for (auto& observer : m_observers)
+        observer.address_bar_position_changed();
 }
 
 Appearance Settings::parse_appearance(JsonValue const& settings)
@@ -1772,6 +1892,7 @@ void Settings::set_config_variable(ConfigVariableID id, JsonValue value)
     auto const& variable = config_variable_definition(id);
     if (!config_variable_value_is_valid(variable, value))
         return;
+    value = normalized_config_variable_value(variable, move(value));
 
     if (m_config_variables[static_cast<size_t>(id)].equals(value))
         return;
@@ -1781,6 +1902,12 @@ void Settings::set_config_variable(ConfigVariableID id, JsonValue value)
 
     for (auto& observer : m_observers)
         observer.config_variable_changed(id);
+}
+
+u32 Settings::nerd_mode_sample_interval_ms() const
+{
+    auto milliseconds = config_variable_as_integer<u32>(ConfigVariableID::NerdModeSampleIntervalMs);
+    return clamp(milliseconds, NERD_MODE_MINIMUM_SAMPLE_INTERVAL_MS, NERD_MODE_MAXIMUM_SAMPLE_INTERVAL_MS);
 }
 
 void Settings::set_config_variable(StringView name, JsonValue const& value)

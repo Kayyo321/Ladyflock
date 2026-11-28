@@ -15,6 +15,7 @@
 #include <LibTextCodec/Decoder.h>
 #include <LibURL/Parser.h>
 #include <LibURL/PublicSuffixData.h>
+#include <LibPrivacy/Identity/Types.h>
 #include <LibURL/URL.h>
 #include <LibWebCommon/MimeSniff/MimeType.h>
 #include <LibWebView/Autocomplete.h>
@@ -30,10 +31,28 @@ namespace WebView {
 static constexpr auto file_url_prefix = "file://"sv;
 static constexpr auto about_url_prefix = "about:"sv;
 
+AutocompleteHistoryScope AutocompleteHistoryScope::default_identity()
+{
+    return { MUST(String::from_utf8(Privacy::DEFAULT_IDENTITY_ID)) };
+}
+
+AutocompleteHistoryScope AutocompleteHistoryScope::for_identity(StringView identity_id, IsPrivate is_private, bool persists_history)
+{
+    if (is_private == IsPrivate::Yes || !persists_history || identity_id.is_empty())
+        return none();
+    return { MUST(String::from_utf8(identity_id)) };
+}
+
 Autocomplete::Autocomplete(AutocompleteHost& host, IsPrivate is_private)
+    : Autocomplete(host, is_private, AutocompleteHistoryScope::default_identity())
+{
+}
+
+Autocomplete::Autocomplete(AutocompleteHost& host, IsPrivate is_private, AutocompleteHistoryScope history_scope)
     : SettingsObserver(host.autocomplete_settings())
     , m_host(host)
     , m_is_private(is_private)
+    , m_history_scope(is_private == IsPrivate::Yes ? AutocompleteHistoryScope::none() : move(history_scope))
 {
     m_service_client_id = m_host.autocomplete_service().register_client([this](auto query_id, auto entries) {
         local_query_complete(query_id, move(entries));
@@ -70,11 +89,22 @@ void Autocomplete::cancel_pending_query()
 
 void Autocomplete::record_engagement(OmniboxEngagement engagement)
 {
-    if (m_is_private == IsPrivate::Yes)
+    if (m_is_private == IsPrivate::Yes || !m_history_scope.has_history())
         return;
     if (engagement.destination_kind == OmniboxDestinationKind::Search && !m_host.autocomplete_settings().search_engine_settings().engine.has_value())
         return;
-    m_host.autocomplete_service().record_engagement(move(engagement));
+    m_host.autocomplete_service().record_engagement(*m_history_scope.identity_id, move(engagement));
+}
+
+void Autocomplete::set_history_scope(AutocompleteHistoryScope history_scope)
+{
+    if (m_is_private == IsPrivate::Yes)
+        history_scope = AutocompleteHistoryScope::none();
+    if (m_history_scope == history_scope)
+        return;
+    m_history_scope = move(history_scope);
+    // NB: Rows from the previous scope's history must never be shown in this one.
+    cancel_pending_query();
 }
 
 size_t autocomplete_preliminary_limit(size_t max_suggestions)
@@ -416,8 +446,8 @@ void Autocomplete::query_autocomplete_engine(AutocompleteQueryID query_id, Strin
 
     dbgln_if(WEBVIEW_HISTORY_DEBUG, "[History] Autocomplete query='{}' trimmed='{}'", m_query, m_trimmed_query);
 
-    // Private windows may read normal-profile history but never write through this worker connection.
-    m_host.autocomplete_service().query(m_service_client_id, query_id, m_trimmed_query, m_max_suggestions, move(additional_suggestions));
+    // NB: The query reads only the history of this window's scope: none for a private window.
+    m_host.autocomplete_service().query(m_service_client_id, query_id, m_trimmed_query, m_max_suggestions, m_history_scope, move(additional_suggestions));
 
     if (m_external_url.has_value()) {
         auto weak_this = make_weak_ptr();

@@ -186,7 +186,7 @@ private:
     virtual void cancel_download(u64 id) override;
     virtual void pause_download(u64 id) override;
     virtual void resume_download(u64 id) override;
-    virtual void prune_inactive_downloads(WebView::IsPrivate is_private) override;
+    virtual void prune_inactive_downloads_of_identity(WebView::IsPrivate is_private, String identity_id) override;
     virtual void pause_active_downloads() override;
     virtual void cancel_unresumable_downloads() override;
     virtual void active_view_changed(Optional<u64> view_id) override;
@@ -213,6 +213,8 @@ private:
     virtual void view_set_window_size(u64 view_id, Gfx::IntSize size) override;
     virtual void view_set_system_visibility_state(u64 view_id, Web::HTML::VisibilityState visibility_state) override;
     virtual void view_set_pinned(u64 view_id, bool pinned) override;
+    virtual void set_nerd_stats_demand(WebView::NerdStatsDemand demand) override;
+    virtual void view_set_nerd_stats_demand(u64 view_id, WebView::NerdStatsDemand demand, u64 generation) override;
     virtual void view_set_split_view_ids(Vector<u64> view_ids, Vector<i64> split_view_ids) override;
     virtual void view_set_current_tab_of_window(u64 view_id, bool current_tab_of_window) override;
     virtual void view_set_presents_from_cpu_memory(u64 view_id, bool presents_from_cpu_memory) override;

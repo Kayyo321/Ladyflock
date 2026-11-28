@@ -58,6 +58,9 @@ public:
 
     StringView identity_id() const { return m_identity_id.bytes_as_string_view(); }
 
+    // Where the entries are kept: "SQL", "transient" (in memory until quit), or "disabled" (nothing is kept).
+    StringView storage_backend_name() const { return m_is_disabled ? "disabled"sv : m_storage->name(); }
+
     void record_visit(URL::URL const&, Optional<String> title = {}, UnixDateTime visited_at = UnixDateTime::now(), HistoryVisitTransition = HistoryVisitTransition::Link);
     void update_title(URL::URL const&, String const& title);
     void update_favicon(URL::URL const&, String const& favicon_hash);

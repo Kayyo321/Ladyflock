@@ -5,9 +5,40 @@
  * #3 Open Tabs (open-tabs)
  * Shows caller's window, adds filtering, then groups same-session tabs across windows.
  * Uses opaque server-issued tab handles for focus/mute/close.
+ *
+ * In Nerd Mode each row ends in a compact "RAM · PID" pill ("Zz" for a discarded tab), refreshed every 2 s while
+ * shown. A refresh that finds the same tabs only rewrites the pills, so focus and scrolling stay put.
  */
 
 import { icon, siteIcon } from "../icons.js";
+import { nerdPoller } from "../nerd-status.js";
+
+// "48 MB* · 4123", "Zz", or nothing while there is no reading.
+function nerdPillText(tab) {
+    const n = tab.nerd;
+    if (!n)
+        return "";
+    const parts = [];
+    if (n.ramText)
+        parts.push(n.ramText);
+    if (typeof n.pid === "number" && n.ramText !== "Zz")
+        parts.push(String(n.pid));
+    return parts.join(" · ");
+}
+
+function nerdPillLabel(tab) {
+    const n = tab.nerd;
+    if (!n)
+        return "";
+    if (n.ramText === "Zz")
+        return n.isDiscarded ? "Discarded, no renderer" : "Not loaded, no renderer";
+    const parts = [];
+    if (n.ramText)
+        parts.push(`${n.ramText.replace("*", "")} of memory${n.sharedWithOtherTabs ? `, including processes shared with ${n.sharedWithOtherTabs} other ${n.sharedWithOtherTabs === 1 ? "tab" : "tabs"}` : ""}`);
+    if (typeof n.pid === "number")
+        parts.push(`process ${n.pid}`);
+    return parts.join(", ");
+}
 
 function hostOf(urlStr) {
     try {
@@ -21,6 +52,10 @@ export function mount(root, api) {
     let tier = api.tier;
     let windows = [];
     let filterText = "";
+    // The pill of each row shown, by handle, so a refresh with the same tabs updates them in place.
+    const pills = new Map();
+    // Whether the list on screen was drawn with Nerd Mode pills.
+    let renderedWithPills = null;
 
     root.classList.add("tabs");
 
@@ -52,9 +87,19 @@ export function mount(root, api) {
         render();
     });
 
+    function updatePill(pill, tab) {
+        const text = nerdPillText(tab);
+        pill.textContent = text;
+        pill.hidden = !text;
+        pill.title = nerdPillLabel(tab);
+        pill.setAttribute("aria-label", pill.title);
+    }
+
     function render() {
         filterRow.classList.toggle("hidden", tier === "compact");
         listWrap.replaceChildren();
+        pills.clear();
+        renderedWithPills = api.nerdMode && tier !== "compact";
 
         const visibleWindows = tier === "expanded"
             ? windows
@@ -121,6 +166,15 @@ export function mount(root, api) {
                 });
                 li.append(focusBtn);
 
+                if (api.nerdMode && tier !== "compact") {
+                    const pill = document.createElement("span");
+                    pill.className = "tabs-nerd-pill dash-nerd";
+                    pill.setAttribute("role", "img");
+                    updatePill(pill, tab);
+                    pills.set(tab.handle, pill);
+                    li.append(pill);
+                }
+
                 if (tab.isAudible || tab.isMuted) {
                     const muteBtn = document.createElement("button");
                     muteBtn.type = "button";
@@ -169,27 +223,59 @@ export function mount(root, api) {
         }
     }
 
+    function handlesOf(list) {
+        return list.flatMap(w => w.tabs.map(t => `${t.handle}|${t.title}|${t.url}|${t.isCurrent}|${t.isAudible}|${t.isMuted}|${t.isPinned}|${t.faviconBase64Png ? t.faviconBase64Png.length : 0}`)).join("\n");
+    }
+
     async function load() {
         const res = await api.request("tabs.list", {});
-        windows = res.windows || [];
+        const next = res.windows || [];
+        // NB: A refresh that finds the same rows, drawn the same way, only rewrites their pills, so the focus stays put.
+        const withPills = api.nerdMode && tier !== "compact";
+        if (renderedWithPills === withPills && handlesOf(next) === handlesOf(windows)) {
+            windows = next;
+            for (const win of windows) {
+                for (const tab of win.tabs) {
+                    const pill = pills.get(tab.handle);
+                    if (pill)
+                        updatePill(pill, tab);
+                }
+            }
+            return;
+        }
+        windows = next;
         render();
     }
 
     const onVisibility = () => {
-        if (!document.hidden)
+        if (!document.hidden && !api.nerdMode)
             load();
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    load().catch(err => api.reportError(err.message));
+    // NB: Only in Nerd Mode does the list refresh on its own; the poller also refreshes it as the page is shown again.
+    const poller = nerdPoller(load, () => api.nerdMode && tier !== "compact");
+    const offNerd = api.onNerdModeChange(enabled => {
+        if (enabled)
+            poller.restart();
+        else
+            load().catch(() => {});
+    });
+
+    load()
+        .catch(err => api.reportError(err.message))
+        .finally(() => poller.start());
 
     return {
         onUpdate(next) {
             tier = next.tier;
             render();
+            poller.start();
         },
         unmount() {
             document.removeEventListener("visibilitychange", onVisibility);
+            poller.stop();
+            offNerd();
         },
     };
 }

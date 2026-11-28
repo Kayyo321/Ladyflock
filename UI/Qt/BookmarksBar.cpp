@@ -8,6 +8,7 @@
 #include <AK/HashTable.h>
 #include <LibWebView/Application.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/BookmarkPopover.h>
 #include <UI/Qt/BookmarkStore.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BookmarksBar.h>
@@ -18,6 +19,7 @@
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/Motion.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/SplitView.h>
 #include <UI/Qt/StringUtils.h>
@@ -340,6 +342,17 @@ static QString bookmark_item_id(QAction const& action)
     return entry->property("id").toString();
 }
 
+// Nerd Mode (NerdMode.md §5.9) gives a button the item's full URL or child count and its times. Tooltips are shown as
+// plain text by PlainTextEventFilter, which reads the button's own tooltip.
+static void apply_bookmark_nerd_tooltip(QToolButton& button)
+{
+    if (!NerdTelemetry::the().is_enabled() || !button.defaultAction())
+        return;
+    auto id = bookmark_item_id(*button.defaultAction());
+    if (auto item = Application::bookmark_store().find_item_by_id(ak_string_from_qstring(id)); item.has_value())
+        button.setToolTip(qstring_from_ak_string(bookmark_nerd_tooltip_text(*item)));
+}
+
 BookmarksBar::BookmarksBar(QWidget* parent)
     : QToolBar(parent)
 {
@@ -352,6 +365,11 @@ BookmarksBar::BookmarksBar(QWidget* parent)
     setContextMenuPolicy(Qt::PreventContextMenu);
 
     installEventFilter(this);
+    // NB: The buttons are made anew, so their tooltips become the plain ones again when Nerd Mode turns off.
+    connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_mode_toggled, this, [this] {
+        if (m_has_been_built)
+            rebuild();
+    });
 
     m_overflow_button = findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button"), Qt::FindDirectChildrenOnly);
     update_chrome_style();
@@ -485,6 +503,10 @@ void BookmarksBar::rebuild()
 
     auto set_button_properties = [&](QToolButton* button, QString const& title) {
         auto width = set_up_bookmark_button(*button, title);
+        apply_bookmark_nerd_tooltip(*button);
+        // NB: A button takes its action's tooltip again whenever the action changes, as when its favicon arrives.
+        if (auto* action = button->defaultAction())
+            QObject::connect(action, &QAction::changed, button, [button] { apply_bookmark_nerd_tooltip(*button); });
 
         auto id = ak_string_from_qstring(button->defaultAction() ? button->defaultAction()->property("id").toString() : QString {});
         current_ids.set(id);

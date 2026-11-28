@@ -31,7 +31,12 @@ struct BlockedResource {
 struct ContentBlockingSnapshot {
     Optional<String> site;
     ContentBlockingState state { ContentBlockingState::Unavailable };
+    // Each host and kind once, at most 100 of them.
     Vector<BlockedResource> blocked_resources;
+    // Every request the content blocker blocked for the current document, counted before the list above drops repeats
+    // and stops growing. A surface that shows a number of blocked requests shows this one, and says "requests"; the
+    // length of the list is a number of distinct hosts and kinds.
+    u32 blocked_request_count { 0 };
 
     bool enabled() const { return state == ContentBlockingState::Enabled || state == ContentBlockingState::NoRules; }
     bool can_toggle() const { return site.has_value() && (enabled() || state == ContentBlockingState::SiteDisabled); }

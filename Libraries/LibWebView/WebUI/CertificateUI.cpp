@@ -15,6 +15,7 @@ namespace WebView {
 
 void CertificateUI::register_interfaces()
 {
+    observe_nerd_mode();
     register_interface("loadCertificateWarning"sv, [this](auto const&) {
         load_certificate_warning();
     });
@@ -39,6 +40,9 @@ ViewImplementation* CertificateUI::view() const
 
 void CertificateUI::load_certificate_warning()
 {
+    // The warning may be null, so the page hears whether to show its Nerd Mode details before it.
+    nerd_mode_changed();
+
     auto* view = this->view();
     if (!view || !view->certificate_warning().has_value()) {
         async_send_message("loadCertificateWarning"sv, JsonValue {});
@@ -54,6 +58,7 @@ void CertificateUI::load_certificate_warning()
     object.set("resendsForm"sv, warning.form_submission.has_value());
     object.set("formIsNotResent"sv, warning.form_is_not_resent);
     object.set("host"sv, MUST(String::from_byte_string(warning.certificate.host)));
+    object.set("port"sv, warning.certificate.port);
     object.set("fingerprint"sv, MUST(String::from_byte_string(warning.certificate.fingerprint)));
     async_send_message("loadCertificateWarning"sv, move(object));
 }

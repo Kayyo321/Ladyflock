@@ -41,9 +41,11 @@ public:
     ClientID register_client(OnQueryComplete);
     void unregister_client(ClientID);
 
-    void query(ClientID, AutocompleteQueryID, String, size_t max_suggestions, Vector<AutocompleteSuggestion> additional_suggestions = {});
+    // A query reads only the history of its scope, and one with none reads no history at all.
+    void query(ClientID, AutocompleteQueryID, String, size_t max_suggestions, AutocompleteHistoryScope, Vector<AutocompleteSuggestion> additional_suggestions = {});
     void cancel(ClientID);
-    void record_engagement(OmniboxEngagement);
+    // The engagement is kept in that identity's history.
+    void record_engagement(String identity_id, OmniboxEngagement);
 
 private:
     struct Client final : public RefCounted<Client> {
@@ -61,7 +63,13 @@ private:
         AutocompleteQueryID query_id { 0 };
         String input;
         size_t max_suggestions { 0 };
+        AutocompleteHistoryScope history_scope;
         Vector<AutocompleteSuggestion> additional_suggestions;
+    };
+
+    struct PendingEngagement {
+        String identity_id;
+        OmniboxEngagement engagement;
     };
 
     intptr_t worker_main(Optional<ByteString> history_database_directory);
@@ -76,7 +84,7 @@ private:
     ConditionVariable m_worker_condition { m_worker_mutex };
     HashMap<ClientID, Query> m_active_queries;
     Vector<Query> m_pending_queries;
-    Vector<OmniboxEngagement> m_pending_engagements;
+    Vector<PendingEngagement> m_pending_engagements;
     Optional<ClientID> m_running_query_client_id;
     Database::Database* m_interruptible_database { nullptr };
     bool m_stopping { false };

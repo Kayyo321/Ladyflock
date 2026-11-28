@@ -10,6 +10,7 @@
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
 #include <AK/Math.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
@@ -195,6 +196,9 @@ void PageClient::update_keeps_long_stack_traces()
 void PageClient::finalize()
 {
     Base::finalize();
+    if (m_renderer_nerd_stats_timer)
+        m_renderer_nerd_stats_timer->stop();
+    set_samples_renderer_heap(false);
     if (m_has_devtools_client) {
         m_network_activity_observers->page_did_lose_devtools_client();
         --s_pages_with_devtools_client;
@@ -206,6 +210,7 @@ void PageClient::visit_edges(JS::Cell::Visitor& visitor)
 {
     Base::visit_edges(visitor);
     visitor.visit(m_page);
+    visitor.visit(m_renderer_nerd_stats_document);
     for (auto& command : m_webdriver_input_commands)
         visitor.visit(command.value);
     for (auto& range : m_pending_text_fragment_generation_ranges)
@@ -1189,6 +1194,17 @@ void PageClient::page_did_change_active_document_in_top_level_browsing_context(W
 
     if (auto console_client = attach_js_console(document))
         m_top_level_document_console_client = *console_client;
+
+    if (m_navigation_stats_collector)
+        m_navigation_stats_collector->did_change_top_level_document(document);
+
+    // The document that was sampled is replaced: its counting stops, and the next sample counts this one.
+    if (m_renderer_nerd_stats_document && m_renderer_nerd_stats_document.ptr() != &document)
+        count_connected_nodes_for_renderer_nerd_stats(has_flag(m_nerd_stats_demand, WebView::NerdStatsDemand::Renderer) ? GC::Ptr<Web::DOM::Document> { &document } : nullptr);
+    // A page that has just begun hosting the tab's document starts sampling it, on the timer's first tick rather than
+    // while the document is being made active.
+    if (has_flag(m_nerd_stats_demand, WebView::NerdStatsDemand::Renderer))
+        update_renderer_nerd_stats_sampling(SampleRendererNerdStatsNow::No);
 }
 
 void PageClient::page_did_change_active_document_in_child_navigable(Web::DOM::Document& document)
@@ -1213,14 +1229,288 @@ GC::Ptr<WebContentConsoleClient> PageClient::attach_js_console(Web::DOM::Documen
     return as<WebContentConsoleClient>(*console_client);
 }
 
+void PageClient::set_nerd_stats_enabled(WebView::NerdStatsDemand demand, u64 generation)
+{
+    demand &= WebView::NerdStatsDemand::Renderer | WebView::NerdStatsDemand::Navigation;
+    m_nerd_stats_demand = demand;
+    m_nerd_stats_generation = demand == WebView::NerdStatsDemand::None ? 0 : generation;
+    update_renderer_nerd_stats_sampling();
+    update_navigation_stats_collection();
+}
+
+// NB: Navigation stats are collected where the page's requests are made, and sent on the main response's headers, on
+//     DOMContentLoaded, on load, and at most once a second while subresources stream in (NerdMode.md §4.2). Each sample
+//     names the document it describes and the collection it belongs to, which the browser checks before keeping it.
+void PageClient::update_navigation_stats_collection()
+{
+    if (!has_flag(m_nerd_stats_demand, WebView::NerdStatsDemand::Navigation)) {
+        // A page that is not asked counts nothing, and lets go of what it counted. Its top-level document still keeps
+        // the details of its own navigation response (Fetch::Infrastructure::NavigationNetworkDetails), so collection
+        // that starts later shows its status, protocol and timing without a reload, and its requests as partial.
+        m_navigation_stats_collector = nullptr;
+        return;
+    }
+    if (m_navigation_stats_collector) {
+        m_navigation_stats_collector->set_generation(m_nerd_stats_generation);
+        return;
+    }
+    m_navigation_stats_collector = make<NavigationStatsCollector>(page(), m_nerd_stats_generation, [this](WebView::NerdStatsSource const& source, WebView::TabNavigationStats const& stats) {
+        client().async_did_update_navigation_stats(m_id, source, stats);
+    });
+}
+
+void PageClient::page_did_observe_network_activity(Web::Fetch::Engine::Event::NetworkActivity const& network_activity)
+{
+    if (m_navigation_stats_collector)
+        m_navigation_stats_collector->did_observe_network_activity(network_activity);
+}
+
+// NB: The nodes a sample walks at most, of a document that was already loaded when its counting started. A walk this
+//     long takes a few milliseconds; a larger document reports partial counts until the walk catches up.
+static constexpr size_t renderer_nerd_stats_walk_budget = 100'000;
+// NB: A walk that a changing tree keeps starting over may take more nodes per sample to finish, but never more than this:
+//     a sample of a larger document that keeps changing stays partial (NerdMode.md §4.3).
+static constexpr size_t renderer_nerd_stats_maximum_walk_budget = 200'000;
+static constexpr auto renderer_nerd_stats_interval = AK::Duration::from_seconds(1);
+
+void PageClient::update_renderer_nerd_stats_sampling(SampleRendererNerdStatsNow sample_now)
+{
+    bool const wanted = has_flag(m_nerd_stats_demand, WebView::NerdStatsDemand::Renderer);
+    // A page that is not asked counts nothing, and lets go of what it counted.
+    if (!wanted) {
+        if (m_renderer_nerd_stats_timer)
+            m_renderer_nerd_stats_timer->stop();
+        m_renderer_nerd_stats_timer = nullptr;
+        set_samples_renderer_heap(false);
+        count_connected_nodes_for_renderer_nerd_stats(nullptr);
+        return;
+    }
+    // NB: Only the page that hosts the tab's top-level traversable reports for it. A page hosting only isolated frames,
+    //     or one whose top-level traversable another process hosts now, runs no timer and holds no document.
+    if (!renderer_nerd_stats_document_to_sample()) {
+        if (m_renderer_nerd_stats_timer)
+            m_renderer_nerd_stats_timer->stop();
+        m_renderer_nerd_stats_timer = nullptr;
+        set_samples_renderer_heap(false);
+        count_connected_nodes_for_renderer_nerd_stats(nullptr);
+        return;
+    }
+    // A hidden page runs no timer and is never woken for a sample. The document it counts goes on counting the nodes
+    // that come and go, which costs nothing until it is shown again.
+    if (page().system_visibility_state() != Web::HTML::VisibilityState::Visible) {
+        if (m_renderer_nerd_stats_timer)
+            m_renderer_nerd_stats_timer->stop();
+        return;
+    }
+    if (!m_renderer_nerd_stats_timer) {
+        m_renderer_nerd_stats_timer = Core::Timer::create_repeating(renderer_nerd_stats_interval, [this] {
+            sample_renderer_nerd_stats();
+        });
+        set_samples_renderer_heap(true);
+    }
+    if (sample_now == SampleRendererNerdStatsNow::No) {
+        if (!m_renderer_nerd_stats_timer->is_active())
+            m_renderer_nerd_stats_timer->start();
+        return;
+    }
+    // A new collection, or a page that was just shown, has its first sample now rather than a second later.
+    m_renderer_nerd_stats_timer->restart();
+    sample_renderer_nerd_stats();
+}
+
+GC::Ptr<Web::DOM::Document> PageClient::renderer_nerd_stats_document_to_sample()
+{
+    if (!page().has_local_traversable() || !page().local_traversable()->is_top_level_traversable())
+        return nullptr;
+    return page().local_traversable()->active_document();
+}
+
+void PageClient::count_connected_nodes_for_renderer_nerd_stats(GC::Ptr<Web::DOM::Document> document)
+{
+    if (m_renderer_nerd_stats_document == document)
+        return;
+    if (m_renderer_nerd_stats_document)
+        m_renderer_nerd_stats_document->stop_counting_connected_nodes();
+    m_renderer_nerd_stats_document = document;
+    if (document)
+        document->start_counting_connected_nodes();
+}
+
+namespace {
+
+// What the renderer heap read at one time, which every page sampled at about that time shares.
+struct RendererHeapReading {
+    MonotonicTime taken_at;
+    GC::Heap::Telemetry telemetry;
+    Optional<double> allocation_bytes_per_second;
+};
+
+}
+
+// The last reading of each heap, and how many pages of it sample it. A heap that no page samples any more keeps no
+// reading (NerdMode.md §8).
+struct RendererHeapReadings {
+    HashMap<GC::Heap const*, RendererHeapReading> readings;
+    HashMap<GC::Heap const*, size_t> sampling_pages;
+};
+
+static RendererHeapReadings& renderer_heap_readings()
+{
+    static NeverDestroyed<RendererHeapReadings> s_readings;
+    return *s_readings;
+}
+
+void PageClient::set_samples_renderer_heap(bool samples)
+{
+    if (m_samples_renderer_heap == samples)
+        return;
+    m_samples_renderer_heap = samples;
+    auto& state = renderer_heap_readings();
+    auto const* heap = &this->heap();
+    if (samples) {
+        state.sampling_pages.ensure(heap, [] { return 0uz; })++;
+        return;
+    }
+    auto pages = state.sampling_pages.get(heap).value_or(0);
+    if (pages > 1) {
+        state.sampling_pages.set(heap, pages - 1);
+        return;
+    }
+    state.sampling_pages.remove(heap);
+    state.readings.remove(heap);
+}
+
+// NB: The pages of a renderer thread share its heap. Pages sampled within the same tick share one reading of it, so
+//     the heap is read once per tick, however many visible pages ask.
+static RendererHeapReading read_renderer_heap(GC::Heap& heap)
+{
+    auto& readings = renderer_heap_readings().readings;
+    static constexpr auto reading_is_shared_for = AK::Duration::from_milliseconds(500);
+    // A rate over a longer gap, as after the pages were hidden for a while, would describe the gap more than now.
+    static constexpr auto rate_is_measured_over_at_most = AK::Duration::from_seconds(10);
+
+    auto now = MonotonicTime::now();
+    auto previous = readings.get(&heap);
+    if (previous.has_value() && now - previous->taken_at < reading_is_shared_for)
+        return previous.release_value();
+
+    RendererHeapReading reading { .taken_at = now, .telemetry = heap.telemetry(), .allocation_bytes_per_second = {} };
+    if (previous.has_value() && now - previous->taken_at <= rate_is_measured_over_at_most && reading.telemetry.total_allocated_bytes >= previous->telemetry.total_allocated_bytes) {
+        auto elapsed_seconds = static_cast<double>((now - previous->taken_at).to_microseconds()) / 1e6;
+        reading.allocation_bytes_per_second = static_cast<double>(reading.telemetry.total_allocated_bytes - previous->telemetry.total_allocated_bytes) / elapsed_seconds;
+    } else {
+        reading.allocation_bytes_per_second = reading.telemetry.allocation_bytes_per_second_since_last_collection;
+    }
+    readings.set(&heap, reading);
+    return reading;
+}
+
+// The IPC decoder rejects a longer string, so one is cut at the last whole code point that fits.
+static String truncated_to_bytes(String const& string, size_t maximum_bytes)
+{
+    if (string.bytes().size() <= maximum_bytes)
+        return string;
+    size_t length = 0;
+    for (auto it = string.code_points().begin(); it != string.code_points().end(); ++it) {
+        auto code_point_length = it.underlying_code_point_length_in_bytes();
+        if (length + code_point_length > maximum_bytes)
+            break;
+        length += code_point_length;
+    }
+    return MUST(String::from_utf8(string.bytes_as_string_view().substring_view(0, length)));
+}
+
+static String quirks_mode_name(Web::DOM::QuirksMode mode)
+{
+    switch (mode) {
+    case Web::DOM::QuirksMode::No:
+        return "Standards"_string;
+    case Web::DOM::QuirksMode::Limited:
+        return "Limited Quirks"_string;
+    case Web::DOM::QuirksMode::Yes:
+        return "Quirks"_string;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static u32 clamped_microseconds(Optional<AK::Duration> const& duration)
+{
+    if (!duration.has_value())
+        return 0;
+    return static_cast<u32>(clamp(duration->to_microseconds(), static_cast<i64>(0), static_cast<i64>(NumericLimits<u32>::max())));
+}
+
+void PageClient::sample_renderer_nerd_stats()
+{
+    if (!has_flag(m_nerd_stats_demand, WebView::NerdStatsDemand::Renderer) || m_nerd_stats_generation == 0)
+        return;
+    if (page().system_visibility_state() != Web::HTML::VisibilityState::Visible)
+        return;
+    // NB: Only the page that hosts the tab's top-level traversable reports for it. One that no longer has a document
+    //     the tab is sampled for lets go of the one it counted and stops its timer, until it hosts one again.
+    auto document = renderer_nerd_stats_document_to_sample();
+    if (!document) {
+        if (m_renderer_nerd_stats_timer)
+            m_renderer_nerd_stats_timer->stop();
+        count_connected_nodes_for_renderer_nerd_stats(nullptr);
+        return;
+    }
+    auto& traversable = *page().local_traversable();
+    count_connected_nodes_for_renderer_nerd_stats(document);
+
+    WebView::RendererNerdStats stats;
+
+    // NB: The heap is the renderer thread's, which every page on the thread shares. Its fields are labeled as such
+    //     wherever a tab shows them (see RendererNerdStats).
+    auto const heap_reading = read_renderer_heap(this->heap());
+    stats.gc_live_cell_bytes = heap_reading.telemetry.marked_cell_bytes;
+    stats.gc_external_bytes = heap_reading.telemetry.marked_external_bytes;
+    stats.gc_allocated_since_last_gc = heap_reading.telemetry.allocated_bytes_since_last_collection;
+    stats.gc_threshold_bytes = heap_reading.telemetry.collection_threshold_bytes;
+    stats.gc_total_collections = heap_reading.telemetry.collections;
+    stats.gc_last_pause_microseconds = static_cast<u64>(max<i64>(0, heap_reading.telemetry.last_collection_pause.to_microseconds()));
+    stats.gc_allocation_bytes_per_second = heap_reading.allocation_bytes_per_second.has_value() ? static_cast<u64>(max(0.0, *heap_reading.allocation_bytes_per_second)) : 0;
+
+    auto counts = document->connected_node_counts(renderer_nerd_stats_walk_budget, renderer_nerd_stats_maximum_walk_budget);
+    stats.dom_node_count = counts.nodes;
+    stats.dom_element_count = counts.elements;
+    stats.iframe_count = counts.frames;
+    stats.is_partial = counts.is_partial;
+    stats.stylesheet_count = document->active_style_sheet_count();
+    stats.active_animations_count = document->running_animation_count();
+
+    auto const& timings = document->rendering_phase_timings();
+    stats.last_style_recalc_microseconds = clamped_microseconds(timings.last_style_update);
+    stats.last_layout_microseconds = clamped_microseconds(timings.last_layout_update);
+    stats.last_paint_record_microseconds = clamped_microseconds(timings.last_paint_record);
+
+    // NB: The bounds are those of the IPC description of RendererNerdStats.
+    stats.quirks_mode = quirks_mode_name(document->mode());
+    stats.character_encoding = truncated_to_bytes(document->encoding_or_default().to_utf8(), 256);
+    stats.content_type = truncated_to_bytes(document->content_type().to_utf16_string().to_utf8(), 256);
+    auto viewport = traversable.viewport_size();
+    stats.viewport_css_size = { viewport.width().to_int(), viewport.height().to_int() };
+
+    WebView::NerdStatsSource source {
+        .navigable_id = traversable.id(),
+        .document_id = document->id(),
+        .generation = m_nerd_stats_generation,
+    };
+    client().async_did_update_renderer_nerd_stats(m_id, source, move(stats));
+}
+
 void PageClient::page_did_reach_dom_content_loaded(Web::HTML::CrossProcessId navigable, Web::HTML::CrossProcessId document)
 {
     client().async_did_reach_dom_content_loaded(m_id, navigable, document);
+    if (m_navigation_stats_collector)
+        m_navigation_stats_collector->did_reach_dom_content_loaded(navigable, document);
 }
 
 void PageClient::page_did_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id)
 {
     client().async_did_finish_loading(m_id, navigable_id, document_id);
+    if (m_navigation_stats_collector)
+        m_navigation_stats_collector->did_finish_loading(navigable_id, document_id);
 }
 
 Optional<u64> PageClient::page_did_start_download(Web::HTML::CrossProcessId navigable_id, Optional<Utf16String> const& navigation_id, URL::URL const& url, ByteString const& suggested_filename, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, ByteBuffer initial_data, JsonValue network_response)

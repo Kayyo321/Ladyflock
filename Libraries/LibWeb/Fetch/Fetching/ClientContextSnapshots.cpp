@@ -13,6 +13,7 @@
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HTML/WorkerGlobalScope.h>
 #include <LibWeb/MixedContent/AbstractOperations.h>
+#include <LibWeb/Page/Page.h>
 
 namespace Web::Fetch::Fetching {
 
@@ -121,6 +122,14 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
         global_kind = Context::GlobalKind::Worker;
     auto navigable = window ? window->navigable() : nullptr;
     auto document = client.responsible_document();
+    Optional<HTML::CrossProcessId> top_level_document_id;
+    // NB: Only Nerd Mode's request counts read this, so a page it does not watch skips it. They count the requests of the
+    //     tab's top-level document only, never those of its frames: a frame another process hosts is never seen here, so
+    //     counting the frames this process hosts would make the figures depend on where site isolation put each frame.
+    if (navigable && navigable->is_top_level_traversable() && navigable->page().client().collects_navigation_network_details()) {
+        if (auto top_level_document = navigable->active_document())
+            top_level_document_id = top_level_document->id_if_assigned();
+    }
     auto const* worker = Bindings::worker_global_scope_from_global_object(global);
     auto site_for_cookies = URL::Origin::create_opaque();
     if (document)
@@ -143,6 +152,7 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
         .cache_mode_while_loading = window ? window->associated_document().cache_mode_while_loading() : HTTP::CacheMode::Default,
         .time_origin = client.time_origin(),
         .navigable_id = navigable ? navigable->id() : Optional<HTML::CrossProcessId> {},
+        .top_level_document_id = top_level_document_id,
         .referrer_source = referrer_source_of_client(client),
         .content_blocker_source_url = document ? document->fallback_base_url() : client.api_base_url(),
         .keepalive_quota_accountant = client.keepalive_quota_accountant(),
@@ -174,6 +184,7 @@ NonnullRefPtr<Infrastructure::ClientContextSnapshot const> snapshot_client_conte
         .prohibits_mixed_security_contexts = settings.prohibits_mixed_security_contexts,
         .time_origin = settings.time_origin,
         .navigable_id = {},
+        .top_level_document_id = {},
         .referrer_source = referrer_source_of_client(settings),
         .content_blocker_source_url = window ? window->associated_document.url : settings.api_base_url,
         .keepalive_quota_accountant = Infrastructure::KeepaliveQuotaAccountant::create(),

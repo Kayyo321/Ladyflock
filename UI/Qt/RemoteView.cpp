@@ -24,6 +24,7 @@
 #include <UI/Qt/Application.h>
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/ContextMenus.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/RemoteView.h>
 
 namespace Ladybird {
@@ -111,6 +112,77 @@ RemoteView::~RemoteView()
         for (auto& it : page_dumps)
             it.value->reject(Error::from_errno(ECANCELED));
     });
+}
+
+// NB: Every view's collections share one sequence, so no generation is minted twice in a run.
+static u64 s_next_nerd_stats_generation { 1 };
+
+void RemoteView::set_nerd_stats_demand(WebView::NerdStatsDemand demand)
+{
+    demand &= WebView::NerdStatsDemand::Navigation | WebView::NerdStatsDemand::Renderer | WebView::NerdStatsDemand::Compositor;
+    if (m_nerd_stats_demand == demand)
+        return;
+    m_nerd_stats_demand = demand;
+    m_nerd_stats_generation = demand == WebView::NerdStatsDemand::None ? 0 : s_next_nerd_stats_generation++;
+    // NB: The Hub sends again what is still true of the current document under the new generation.
+    clear_nerd_stats();
+    HubConnection::the().async_view_set_nerd_stats_demand(view_id(), m_nerd_stats_demand, m_nerd_stats_generation);
+}
+
+void RemoteView::did_publish_system_visibility_state()
+{
+    NerdTelemetry::schedule_demand_update();
+}
+
+bool RemoteView::accepts_nerd_stats(WebView::NerdStatsSource const& source, WebView::NerdStatsDemand kind)
+{
+    if (!has_flag(m_nerd_stats_demand, kind) || !WebView::nerd_stats_sample_is_current(source, m_nerd_stats_generation, {}))
+        return false;
+    // NB: The Hub only sends samples of the view's active document, so one of another document means it was replaced.
+    if (m_nerd_stats_document_id.has_value() && *m_nerd_stats_document_id != source.document_id)
+        clear_nerd_stats();
+    m_nerd_stats_document_id = source.document_id;
+    return true;
+}
+
+void RemoteView::did_receive_navigation_stats(WebView::NerdStatsSource const& source, WebView::TabNavigationStats stats)
+{
+    if (!accepts_nerd_stats(source, WebView::NerdStatsDemand::Navigation))
+        return;
+    m_navigation_stats = move(stats);
+    if (on_navigation_stats)
+        on_navigation_stats(source, *m_navigation_stats);
+}
+
+void RemoteView::did_receive_renderer_nerd_stats(WebView::NerdStatsSource const& source, WebView::RendererNerdStats stats)
+{
+    if (!accepts_nerd_stats(source, WebView::NerdStatsDemand::Renderer))
+        return;
+    m_renderer_nerd_stats = move(stats);
+    m_renderer_nerd_stats_received_at = MonotonicTime::now();
+    if (on_renderer_nerd_stats)
+        on_renderer_nerd_stats(source, *m_renderer_nerd_stats);
+}
+
+void RemoteView::did_receive_compositor_frame_stats(WebView::NerdStatsSource const& source, Compositing::CompositorFrameStats stats)
+{
+    if (!accepts_nerd_stats(source, WebView::NerdStatsDemand::Compositor))
+        return;
+    m_compositor_frame_stats = stats;
+    if (on_compositor_frame_stats)
+        on_compositor_frame_stats(source, *m_compositor_frame_stats);
+}
+
+void RemoteView::clear_nerd_stats()
+{
+    bool had_stats = m_navigation_stats.has_value() || m_renderer_nerd_stats.has_value() || m_compositor_frame_stats.has_value();
+    m_nerd_stats_document_id.clear();
+    m_navigation_stats.clear();
+    m_renderer_nerd_stats.clear();
+    m_renderer_nerd_stats_received_at.clear();
+    m_compositor_frame_stats.clear();
+    if (had_stats && on_nerd_stats_cleared)
+        on_nerd_stats_cleared();
 }
 
 void RemoteView::update_bookmark_action()

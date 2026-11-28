@@ -38,6 +38,7 @@ class QWindow;
 namespace Ladybird {
 
 class MenuZoomRow;
+class NerdOverlayPill;
 
 class Tab;
 class TabBarButton;
@@ -189,6 +190,8 @@ public:
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
     void restore_tabs(Vector<RestoredSessionTab> const&, i64 active_tab_index);
     Tab* current_tab() const { return m_current_tab; }
+    // The display the window is on: its refresh rate and whether it shows high dynamic range.
+    WindowScreenObserver const* screen_observer() const { return m_screen_observer; }
 
     enum class PageCardSlot : u8 {
         RestoreSession,
@@ -355,6 +358,7 @@ private:
     bool should_draw_window_border() const;
     void update_window_border();
     void report_session_window_geometry();
+    void update_viewport_readout();
 
     void pair_with_current_tab(Tab& end_side);
     void pair_tabs(Tab& start_side, Tab& end_side, Tab& selected);
@@ -436,6 +440,9 @@ private:
     HashMap<SessionTabId, Optional<SessionSplitMembership>> m_saved_split_memberships;
 
     ExitFullscreenButton* m_exit_button { nullptr };
+    // In Nerd Mode, the page's size shows over its corner while the window resizes (NerdMode.md §5.7).
+    NerdOverlayPill* m_viewport_readout { nullptr };
+    bool m_viewport_readout_update_pending { false };
     FullscreenMode* m_fullscreen_mode { nullptr };
     // Determine if window should restore to maximized or normal, when exiting fullscreen.
     bool m_resize_cursor_active { false };

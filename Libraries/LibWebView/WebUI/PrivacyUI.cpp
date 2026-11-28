@@ -8,6 +8,7 @@
 #include <AK/JsonObject.h>
 #include <AK/QuickSort.h>
 #include <LibPrivacy/Identity/Types.h>
+#include <LibPrivacy/Policy/Types.h>
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
@@ -22,6 +23,7 @@ namespace WebView {
 
 void PrivacyUI::register_interfaces()
 {
+    observe_nerd_mode();
     register_interface("loadStatus"sv, [this](auto const&) { load_status(); });
     register_interface("loadCapture"sv, [this](auto const& data) { load_capture(data); });
     register_interface("startCapture"sv, [this](auto const& data) { start_capture(data); });
@@ -39,8 +41,70 @@ static StringView capture_kind_to_string(PrivacyActivity::CaptureEventKind kind)
     VERIFY_NOT_REACHED();
 }
 
+static StringView cache_policy_to_string(Privacy::CachePolicy policy)
+{
+    switch (policy) {
+    case Privacy::CachePolicy::Normal:
+        return "normal"sv;
+    case Privacy::CachePolicy::FreshOnlyNoRevalidation:
+        return "fresh-only-no-revalidation"sv;
+    case Privacy::CachePolicy::Disabled:
+        return "disabled"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static StringView dns_policy_to_string(Privacy::DNSRoutePolicy policy)
+{
+    switch (policy) {
+    case Privacy::DNSRoutePolicy::Default:
+        return "default"sv;
+    case Privacy::DNSRoutePolicy::Denied:
+        return "denied"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static StringView webrtc_policy_to_string(Privacy::WebRTCPolicy policy)
+{
+    switch (policy) {
+    case Privacy::WebRTCPolicy::Allowed:
+        return "allowed"sv;
+    case Privacy::WebRTCPolicy::Disabled:
+        return "disabled"sv;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+// The session's installed policy snapshot as it is, for Nerd Mode. The route goes out only as its redacted description.
+static JsonObject raw_policy_json(Privacy::PolicySnapshot const& snapshot)
+{
+    auto const& network = snapshot.network;
+    JsonObject policy;
+    policy.set("schemaVersion"sv, snapshot.schema_version);
+    policy.set("snapshotEpoch"sv, snapshot.epoch);
+    policy.set("isValid"sv, snapshot.is_valid());
+    policy.set("mode"sv, Privacy::network_mode_to_string(network.mode));
+    policy.set("cachePolicy"sv, cache_policy_to_string(network.cache_policy));
+    policy.set("dnsPolicy"sv, dns_policy_to_string(network.dns_policy));
+    policy.set("webRTCPolicy"sv, webrtc_policy_to_string(network.webrtc_policy));
+    policy.set("backgroundServices"sv, network.allow_background_services);
+    policy.set("speculativeConnections"sv, network.allow_speculative_connections);
+    policy.set("webSockets"sv, network.allow_websockets);
+    policy.set("aiaFetches"sv, network.allow_aia_fetches);
+    policy.set("egress"sv, network.allows_network_egress());
+    policy.set("directEgress"sv, network.allows_direct_egress());
+    policy.set("mandatoryRoute"sv, network.requires_mandatory_route());
+    policy.set("networkRevalidation"sv, network.allows_network_revalidation());
+    policy.set("consistent"sv, network.is_consistent());
+    return policy;
+}
+
 void PrivacyUI::load_status()
 {
+    // The page shows its Nerd Mode details from its first paint, before the status below arrives.
+    nerd_mode_changed();
+
     auto& session = client().session();
     auto& coordinator = Application::privacy_policy_coordinator();
     auto const& snapshot = coordinator.snapshot_for_session(session);
@@ -61,6 +125,7 @@ void PrivacyUI::load_status()
     network.set("localDNS"sv, coordinator.allows_dns_resolution(session));
     network.set("webRTC"sv, coordinator.allows_webrtc_network(session));
     network.set("managedPolicy"sv, Privacy::managed_policy_status_to_string(Application::managed_privacy_policy().status));
+    network.set("policy"sv, raw_policy_json(snapshot));
 
     auto counters = Application::privacy_activity().counters_for(session);
     JsonObject counts;

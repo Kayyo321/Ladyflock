@@ -29,7 +29,9 @@
 #endif
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/Motion.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/PerformanceMonitorWidget.h>
+#include <UI/Qt/PerformanceStrip.h>
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/StringUtils.h>
@@ -782,6 +784,15 @@ public:
 
     void set_suggestions_area(QWidget& suggestions_area) { m_suggestions_area = &suggestions_area; }
 
+    // With the field at the bottom of the window, the suggestions are listed above it, and the line is above the field.
+    void set_suggestions_above(bool above)
+    {
+        if (m_suggestions_above == above)
+            return;
+        m_suggestions_above = above;
+        update();
+    }
+
     void round_corners()
     {
 #if defined(AK_OS_MACOS)
@@ -823,14 +834,59 @@ private:
         auto radius = static_cast<qreal>(ChromeStyle::LOCATION_EDIT_CORNER_RADIUS);
         painter.drawRoundedRect(QRectF(rect()), radius, radius);
 #endif
-        if (m_suggestions_area)
-            painter.fillRect(QRect(FIELD_PANEL_DIVIDER_INSET, m_suggestions_area->y(), width() - (2 * FIELD_PANEL_DIVIDER_INSET), 1), Theme::panel().separator_soft);
+        if (m_suggestions_area) {
+            auto divider_y = m_suggestions_above ? m_suggestions_area->geometry().bottom() : m_suggestions_area->y();
+            painter.fillRect(QRect(FIELD_PANEL_DIVIDER_INSET, divider_y, width() - (2 * FIELD_PANEL_DIVIDER_INSET), 1), Theme::panel().separator_soft);
+        }
     }
 
     bool m_expanded { false };
     bool m_in_sidebar { false };
+    bool m_suggestions_above { false };
     QPointer<QWidget> m_shadow;
     QPointer<QWidget> m_suggestions_area;
+};
+
+// With the address field at the bottom, its slot sits in this row. At the bottom of the page column, the row is the
+// toolbar's color, and a line along its top sets it apart from the page, as the line under the toolbar does at the top.
+// In the open sidebar, the sidebar shows through it.
+class BottomFieldRow final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit BottomFieldRow(QWidget& parent)
+        : QWidget(&parent)
+    {
+        setObjectName("LadybirdBottomFieldRow");
+        setProperty(WINDOW_DRAG_REGION_PROPERTY, true);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        // NB: The field is wider than a narrow window, which it shouldn't hold open.
+        setMinimumWidth(1);
+        auto* row_layout = new QHBoxLayout(this);
+        row_layout->setSpacing(0);
+    }
+
+    bool is_in_sidebar() const { return m_in_sidebar; }
+    void set_in_sidebar(bool in_sidebar)
+    {
+        if (m_in_sidebar == in_sidebar)
+            return;
+        m_in_sidebar = in_sidebar;
+        update();
+    }
+
+private:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        if (m_in_sidebar)
+            return;
+        QPainter painter(this);
+        auto const& chrome = Theme::chrome(*this);
+        painter.fillRect(rect(), chrome.toolbar);
+        painter.fillRect(QRect(0, 0, width(), TOOLBAR_BOTTOM_LINE_HEIGHT), chrome.divider);
+    }
+
+    bool m_in_sidebar { false };
 };
 
 // NB: Window controls run to the window's edge. Without them, the address field ends the toolbar, and the room for its
@@ -966,23 +1022,45 @@ public:
                 row.on_show_in_folder(row.m_download_id);
         });
 
-        (void)update_download(download);
+        (void)update_download(download, {});
     }
 
     u64 id() const { return m_download_id; }
 
-    bool update_download(WebView::FileDownloader::Download const& download)
+    // With Nerd Mode on, the scope of the window, whose downloads the row may describe in full (NerdMode.md §5.8).
+    bool update_download(WebView::FileDownloader::Download const& download, Optional<NerdScope> const& nerd_scope)
     {
         VERIFY(download.id == m_download_id);
 
         auto basename = qstring_from_ak_string(download.destination.basename());
         m_file_name_label->setText(basename);
-        m_file_name_label->setToolTip(qstring_from_ak_string(download.destination.string()));
         m_file_icon->set_extension(qstring_from_ak_string(download.destination.extension()));
 
-        auto status_text = qstring_from_ak_string(download_status_text(download));
+        auto detail = nerd_scope.has_value() ? DownloadStatusDetail::Nerd : DownloadStatusDetail::Standard;
+        auto status_text = qstring_from_ak_string(download_status_text(download, detail));
         m_status_label->setText(status_text);
-        m_status_label->setToolTip(status_text);
+        // NB: The figures of a live transfer change every update, and tabular digits keep the line from shifting.
+        auto status_font = m_status_label->font();
+        if (detail == DownloadStatusDetail::Nerd)
+            status_font.setFeature(QFont::Tag("tnum"), 1);
+        else
+            status_font.unsetFeature(QFont::Tag("tnum"));
+        if (status_font != m_status_label->font())
+            m_status_label->setFont(status_font);
+        Optional<String> nerd_tooltip;
+        if (nerd_scope.has_value()) {
+            auto identity_name = NerdTelemetry::identity_name(nerd_scope->identity_id).value_or({});
+            nerd_tooltip = download_nerd_tooltip_text(download, *nerd_scope, identity_name);
+        }
+        if (nerd_tooltip.has_value()) {
+            // NB: PlainTextEventFilter shows tooltips as plain text, so a URL or path that looks like markup stays text.
+            auto tooltip = qstring_from_ak_string(*nerd_tooltip);
+            m_file_name_label->setToolTip(tooltip);
+            m_status_label->setToolTip(status_text + QStringLiteral("\n") + tooltip);
+        } else {
+            m_file_name_label->setToolTip(qstring_from_ak_string(download.destination.string()));
+            m_status_label->setToolTip(status_text);
+        }
         auto failed = download.status == WebView::FileDownloader::DownloadStatus::Failed;
         if (m_status_label->property("failed").toBool() != failed) {
             m_status_label->setProperty("failed", failed);
@@ -1109,7 +1187,7 @@ public:
         setStyleSheet(ChromeStyle::downloads_popover_style_sheet(palette));
     }
 
-    bool set_downloads(ReadonlySpan<WebView::FileDownloader::Download> downloads)
+    bool set_downloads(ReadonlySpan<WebView::FileDownloader::Download> downloads, Optional<NerdScope> const& nerd_scope)
     {
         bool geometry_changed = false;
         auto visible_downloads = recent_downloads_for_popover(downloads);
@@ -1117,11 +1195,10 @@ public:
         if (!rows_match(visible_downloads)) {
             rebuild_rows(visible_downloads);
             geometry_changed = true;
-        } else {
-            for (size_t i = 0; i < visible_downloads.size(); ++i) {
-                if (m_download_rows[i]->update_download(*visible_downloads[i]))
-                    geometry_changed = true;
-            }
+        }
+        for (size_t i = 0; i < visible_downloads.size(); ++i) {
+            if (m_download_rows[i]->update_download(*visible_downloads[i], nerd_scope))
+                geometry_changed = true;
         }
 
         auto is_empty = visible_downloads.is_empty();
@@ -1228,6 +1305,10 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
     toolbar_container_layout->setContentsMargins(0, 0, 0, TOOLBAR_BOTTOM_LINE_HEIGHT);
 
     m_extension_buttons = new ExtensionButtons(m_toolbar);
+    m_extension_buttons->set_nerd_mode(NerdTelemetry::the().is_enabled());
+    QObject::connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_mode_toggled, m_extension_buttons, [buttons = m_extension_buttons](bool enabled) {
+        buttons->set_nerd_mode(enabled);
+    });
     m_extension_buttons->on_invoke = [this](auto const& id) {
         if (m_tab)
             HubConnection::the().async_view_invoke_extension(m_tab->view().view_id(), id);
@@ -1344,6 +1425,7 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
     m_performance_monitor = new PerformanceMonitorWidget(m_performance_monitor_row);
     performance_monitor_row_layout->addWidget(m_performance_monitor);
     performance_monitor_row_layout->addStretch(1);
+    m_performance_strip = new PerformanceStrip(*this, *m_performance_monitor);
     update_performance_monitor_row();
 
     m_sidebar_slot = new QWidget(m_toolbar);
@@ -1382,6 +1464,10 @@ WindowToolbar::WindowToolbar(WebView::IsPrivate is_private, QWidget* parent)
     sidebar_footer_layout->addStrut(SIDEBAR_FOOTER_HEIGHT);
     sidebar_footer_layout->addStretch(1);
     m_sidebar_footer->hide();
+
+    m_address_bar_position = Application::settings().address_bar_position();
+    m_bottom_field_row = new BottomFieldRow(*this);
+    m_bottom_field_row->hide();
 
     lay_out_as_row();
     toolbar_container_layout->addWidget(m_toolbar);
@@ -1463,7 +1549,14 @@ void WindowToolbar::lay_out_as_row()
     toolbar_layout->addWidget(m_sidebar_slot, 0, Qt::AlignVCenter);
     toolbar_layout->addWidget(m_navigation_buttons, 0, Qt::AlignVCenter);
     m_navigation_buttons->show();
-    toolbar_layout->addWidget(&field_slot(), 1);
+    // NB: With the field at the bottom, the buttons after it keep their place at the end of the row.
+    if (field_is_at_bottom()) {
+        place_field_slot_in_bottom_row();
+        toolbar_layout->addStretch(1);
+    } else {
+        m_bottom_field_row->layout()->removeWidget(&field_slot());
+        toolbar_layout->addWidget(&field_slot(), 1);
+    }
     toolbar_layout->addWidget(m_extension_buttons, 0, Qt::AlignVCenter);
     toolbar_layout->addWidget(m_downloads_button, 0, Qt::AlignVCenter);
     if (m_feedback_button)
@@ -1488,12 +1581,19 @@ void WindowToolbar::lay_out_in_sidebar()
     toolbar_layout->setSpacing(0);
     toolbar_layout->setContentsMargins(0, 0, 0, 0);
 
-    auto* field_row = new QHBoxLayout;
-    // NB: The field's container leaves room for its focus ring all around, which the row's margins make up for.
-    auto ring_room = TOOLBAR_LOCATION_FOCUS_RING_ROOM;
-    field_row->setContentsMargins(m_sidebar_inset - ring_room, SIDEBAR_FIELD_TOP_MARGIN - ring_room, m_sidebar_inset - ring_room, SIDEBAR_FIELD_BOTTOM_MARGIN - ring_room);
-    field_row->addWidget(&field_slot(), 1);
-    toolbar_layout->addLayout(field_row);
+    // NB: With the field at the bottom, it sits above the sidebar's footer instead, and the toolbar has nothing left
+    //     below the sidebar's top row.
+    if (field_is_at_bottom()) {
+        place_field_slot_in_bottom_row();
+    } else {
+        auto* field_row = new QHBoxLayout;
+        // NB: The field's container leaves room for its focus ring all around, which the row's margins make up for.
+        auto ring_room = TOOLBAR_LOCATION_FOCUS_RING_ROOM;
+        field_row->setContentsMargins(m_sidebar_inset - ring_room, SIDEBAR_FIELD_TOP_MARGIN - ring_room, m_sidebar_inset - ring_room, SIDEBAR_FIELD_BOTTOM_MARGIN - ring_room);
+        m_bottom_field_row->layout()->removeWidget(&field_slot());
+        field_row->addWidget(&field_slot(), 1);
+        toolbar_layout->addLayout(field_row);
+    }
     host_field_in_panel();
 
     // NB: What the sidebar has no room for stays hidden, as widgets left out of a layout would show where they last were.
@@ -1523,7 +1623,7 @@ QWidget& WindowToolbar::field_slot()
 QMargins WindowToolbar::field_margins_at_rest() const
 {
     auto ring_room = TOOLBAR_LOCATION_FOCUS_RING_ROOM;
-    if (m_arrangement == ToolbarArrangement::Sidebar)
+    if (m_arrangement == ToolbarArrangement::Sidebar || field_is_at_bottom())
         return { ring_room, ring_room, ring_room, ring_room };
     return { TOOLBAR_LOCATION_EDIT_MARGIN, ring_room, ring_room, ring_room };
 }
@@ -1531,7 +1631,17 @@ QMargins WindowToolbar::field_margins_at_rest() const
 void WindowToolbar::host_field_in_panel()
 {
     m_location_edit_layout->setContentsMargins(field_margins_at_rest());
-    static_cast<QBoxLayout*>(m_field_panel->layout())->insertWidget(0, m_location_edit_container);
+
+    // The suggestions are listed toward the page: below the field at the top, and above it at the bottom, with the line
+    // between them and the field on the field's side.
+    auto* panel_layout = static_cast<QBoxLayout*>(m_field_panel->layout());
+    auto at_bottom = field_is_at_bottom();
+    panel_layout->removeWidget(m_location_edit_container);
+    panel_layout->insertWidget(at_bottom ? -1 : 0, m_location_edit_container);
+    auto vertical_padding = FIELD_PANEL_LIST_VERTICAL_PADDING;
+    auto horizontal_padding = FIELD_PANEL_LIST_HORIZONTAL_PADDING;
+    m_suggestions_area->layout()->setContentsMargins(horizontal_padding, at_bottom ? vertical_padding : 1 + vertical_padding, horizontal_padding, at_bottom ? 1 + vertical_padding : vertical_padding);
+    m_field_panel->set_suggestions_above(at_bottom);
     m_location_edit_container->show();
     m_field_slot->show();
 
@@ -1549,7 +1659,7 @@ void WindowToolbar::create_field_panel()
     panel_layout->setContentsMargins(0, 0, 0, 0);
     panel_layout->setSpacing(0);
 
-    // The suggestions are below the line under the field.
+    // The suggestions are past the line beside the field, which host_field_in_panel() puts on the page's side.
     m_suggestions_area = new QWidget(m_field_panel);
     auto* suggestions_layout = new QVBoxLayout(m_suggestions_area);
     auto vertical_padding = FIELD_PANEL_LIST_VERTICAL_PADDING;
@@ -1591,7 +1701,7 @@ void WindowToolbar::raise_field_panel()
 
 void WindowToolbar::update_field_panel()
 {
-    if (!m_field_panel)
+    if (!m_field_panel || !m_field_slot || !m_bottom_field_row)
         return;
 
     auto expanded = field_panel_should_expand();
@@ -1607,7 +1717,9 @@ void WindowToolbar::update_field_panel()
             qApp->removeEventFilter(this);
     }
 
-    m_field_panel->set_in_sidebar(m_arrangement == ToolbarArrangement::Sidebar);
+    // NB: At rest, the panel takes the color of what the slot is in.
+    auto slot_is_in_sidebar = field_is_at_bottom() ? m_bottom_field_row->is_in_sidebar() : m_arrangement == ToolbarArrangement::Sidebar;
+    m_field_panel->set_in_sidebar(slot_is_in_sidebar);
 
     // NB: The slot keeps the field's place in the toolbar.
     auto margins_at_rest = field_margins_at_rest();
@@ -1627,16 +1739,25 @@ void WindowToolbar::update_field_panel()
     for (QWidget* widget = m_field_slot; widget->parentWidget() && widget->parentWidget() != &window; widget = widget->parentWidget())
         visible_rect = visible_rect.translated(widget->pos()) & QRect(QPoint(), widget->parentWidget()->size());
     size.setWidth(max(0, min(size.width(), visible_rect.width())));
-    if (m_field_clip.has_value() && !expanded) {
+    // NB: The clip is the toolbar's row, which only the field at the top is in.
+    if (m_field_clip.has_value() && !expanded && !field_is_at_bottom()) {
         auto clipped = QRect(position, size) & *m_field_clip;
         size.setHeight(max(0, clipped.bottom() + 1 - position.y()));
     }
     if (expanded) {
         auto field_rect = QRect(position, m_field_slot->size()).marginsRemoved(margins_at_rest);
         position = field_rect.topLeft();
-        auto wanted_width = m_arrangement == ToolbarArrangement::Sidebar ? FIELD_PANEL_WIDTH : FIELD_PANEL_MINIMUM_WIDTH;
+        auto wanted_width = slot_is_in_sidebar ? FIELD_PANEL_WIDTH : FIELD_PANEL_MINIMUM_WIDTH;
         auto width = max(field_rect.width(), min(wanted_width, window.width() - position.x() - FIELD_PANEL_WINDOW_MARGIN));
-        size = QSize(width, min(m_field_panel->sizeHint().height(), window.height() - position.y()));
+        if (field_is_at_bottom()) {
+            // NB: At the bottom, the panel grows upward from the field, which stays where it is as the list changes,
+            //     and the panel stays within the window's top edge, where the list scrolls instead.
+            auto height = min(m_field_panel->sizeHint().height(), field_rect.bottom() + 1);
+            position.setY(field_rect.bottom() + 1 - height);
+            size = QSize(width, height);
+        } else {
+            size = QSize(width, min(m_field_panel->sizeHint().height(), window.height() - position.y()));
+        }
     }
     m_field_panel->setGeometry(QRect(position, size));
     m_field_panel->show();
@@ -1647,7 +1768,7 @@ bool WindowToolbar::eventFilter(QObject* watched, QEvent* event)
 {
     if (event->type() == QEvent::Resize && watched == window() && m_extension_buttons)
         m_extension_buttons->set_pin_capacity(m_arrangement == ToolbarArrangement::Sidebar ? 0 : qBound(0, (window()->width() - 560) / 100, 6));
-    if (!m_field_panel)
+    if (!m_field_panel || !m_field_slot)
         return false;
 
     // NB: While the panel is grown, this filters the application's events, to see clicks outside of it.
@@ -1728,6 +1849,9 @@ int WindowToolbar::height_in_row() const
 // NB: This is known before the toolbar is laid out in the sidebar, so the sidebar can make room for it as it opens.
 int WindowToolbar::height_in_sidebar() const
 {
+    // NB: With the field at the bottom, the toolbar holds nothing below the sidebar's top row.
+    if (field_is_at_bottom())
+        return 0;
     auto field_margins = m_location_edit_layout->contentsMargins();
     auto field_height = m_location_edit_container->sizeHint().height() - field_margins.top() - field_margins.bottom();
     return SIDEBAR_FIELD_TOP_MARGIN + field_height + SIDEBAR_FIELD_BOTTOM_MARGIN;
@@ -1798,6 +1922,7 @@ void WindowToolbar::bind(Tab* tab, KeepWindowPanels keep_window_panels)
     if (m_tab)
         QObject::disconnect(m_tab, nullptr, this, nullptr);
     m_tab = tab;
+    m_performance_strip->bind(tab);
 
     // A tab that hasn't loaded has no page yet, so it is shown once it has one.
     if (!tab || !tab->is_loaded()) {
@@ -1824,13 +1949,9 @@ void WindowToolbar::show_tab(Tab& tab)
     m_navigate_forward_action.action().setShortcuts({});
     m_zoom_level_action.bind(tab.view().reset_zoom_action());
     m_reload_button->show_loading_at_once(tab.is_loading());
-    m_performance_monitor->set_stats(tab.performance_stats());
 
     QObject::connect(&tab, &Tab::loading_changed, this, [this] {
         m_reload_button->set_loading(m_tab->is_loading());
-    });
-    QObject::connect(&tab, &Tab::performance_stats_changed, this, [this] {
-        m_performance_monitor->set_stats(m_tab->performance_stats());
     });
 }
 
@@ -1845,6 +1966,7 @@ void WindowToolbar::show_location_edit(LocationEdit* location_edit)
     m_location_edit = location_edit;
     if (location_edit) {
         location_edit->set_shows_host_only(m_arrangement == ToolbarArrangement::Sidebar);
+        location_edit->set_suggestions_above(field_is_at_bottom());
         location_edit->set_suggestions_host(m_suggestions_area);
         QObject::connect(location_edit, &LocationEdit::editing_location_changed, this, &WindowToolbar::update_field_panel, Qt::UniqueConnection);
         location_edit->installEventFilter(this);
@@ -2014,9 +2136,12 @@ bool WindowToolbar::event(QEvent* event)
         recreate_icons();
     }
 
-    // NB: The monitor's row lies outside the toolbar, and leaves with it, as in full screen.
-    if (event->type() == QEvent::Show || event->type() == QEvent::Hide)
+    // NB: The monitor's row and the field's row at the bottom lie outside the toolbar, and leave with it, as in full
+    //     screen.
+    if (event->type() == QEvent::Show || event->type() == QEvent::Hide) {
         update_performance_monitor_row();
+        update_bottom_field_row();
+    }
 
     return QWidget::event(event);
 }
@@ -2034,14 +2159,146 @@ void WindowToolbar::config_variable_changed(WebView::ConfigVariableID variable)
             m_feedback_popover->close();
         m_feedback_button->setVisible(show_button);
     }
-    if (variable == WebView::ConfigVariableID::ShowTabPerformanceMonitor)
+    if (variable == WebView::ConfigVariableID::ShowTabPerformanceMonitor || variable == WebView::ConfigVariableID::NerdModeShowToolbarStrip)
         update_performance_monitor_row();
 }
 
+void WindowToolbar::nerd_mode_changed()
+{
+    update_performance_monitor_row();
+}
+
+// NB: The row shows the Nerd Mode strip while Nerd Mode and its strip setting are on, and otherwise the legacy debug
+//     monitor's columns while that is on (NerdMode.md §3.3). Neither setting changes the other.
 void WindowToolbar::update_performance_monitor_row()
 {
-    auto enabled = Application::settings().config_variable_as_bool(WebView::ConfigVariableID::ShowTabPerformanceMonitor);
-    m_performance_monitor_row->setVisible(enabled && isVisible());
+    auto& settings = Application::settings();
+    auto visibility = nerd_strip_visibility(settings.nerd_mode(), settings.config_variable_as_bool(WebView::ConfigVariableID::NerdModeShowToolbarStrip),
+        settings.config_variable_as_bool(WebView::ConfigVariableID::ShowTabPerformanceMonitor), isVisible());
+    // The strip spans the row, with the browser summary against its end, and is the row's full 26 px.
+    if (auto* row_layout = qobject_cast<QHBoxLayout*>(m_performance_monitor_row->layout())) {
+        row_layout->setStretch(0, visibility.uses_nerd_layout ? 1 : 0);
+        row_layout->setStretch(1, visibility.uses_nerd_layout ? 0 : 1);
+        auto vertical_margin = visibility.uses_nerd_layout ? 0 : PERFORMANCE_MONITOR_ROW_MARGIN;
+        row_layout->setContentsMargins(TOOLBAR_HORIZONTAL_MARGIN, vertical_margin, TOOLBAR_HORIZONTAL_MARGIN, vertical_margin);
+    }
+    m_performance_monitor->set_uses_nerd_layout(visibility.uses_nerd_layout);
+    m_performance_monitor_row->setVisible(visibility.row_is_visible);
+    if (m_performance_strip)
+        m_performance_strip->set_visibility(visibility);
+}
+
+QWidget& WindowToolbar::bottom_field_row()
+{
+    return *m_bottom_field_row;
+}
+
+void WindowToolbar::address_bar_position_changed()
+{
+    set_address_bar_position(Application::settings().address_bar_position());
+}
+
+// Only the field's slot moves. The field itself stays in its panel, which follows the slot, so the field keeps its
+// embedded buttons, and the tab's own field stays the one that is shown.
+void WindowToolbar::set_address_bar_position(WebView::AddressBarPosition position)
+{
+    if (m_address_bar_position == position)
+        return;
+
+    auto parked = park_field_editing();
+    m_address_bar_position = position;
+
+    // NB: Deleting the layout leaves the widgets it held in place, ready for the next one.
+    delete m_toolbar->layout();
+    if (m_arrangement == ToolbarArrangement::Row) {
+        lay_out_as_row();
+        set_window_controls_visible(m_window_controls_visible);
+    } else {
+        lay_out_in_sidebar();
+    }
+    if (m_location_edit)
+        m_location_edit->set_suggestions_above(field_is_at_bottom());
+    update_bottom_field_row();
+    update_field_panel();
+    apply_contents_opacity();
+    updateGeometry();
+    update();
+
+    emit field_position_changed();
+    if (parked)
+        resume_field_editing();
+}
+
+// NB: The row's own margins keep the field where the toolbar would: across the page column, as tall as the toolbar, or
+//     inset in the open sidebar as the field is below the sidebar's top row.
+void WindowToolbar::place_field_slot_in_bottom_row()
+{
+    auto& slot = field_slot();
+    auto* row_layout = static_cast<QBoxLayout*>(m_bottom_field_row->layout());
+    if (row_layout->indexOf(&slot) == -1)
+        row_layout->addWidget(&slot, 1, Qt::AlignVCenter);
+    set_bottom_field_row_in_sidebar(m_bottom_field_row->is_in_sidebar());
+}
+
+void WindowToolbar::set_bottom_field_row_in_sidebar(bool in_sidebar)
+{
+    if (!m_bottom_field_row)
+        return;
+    m_bottom_field_row->set_in_sidebar(in_sidebar);
+    auto ring_room = TOOLBAR_LOCATION_FOCUS_RING_ROOM;
+    if (in_sidebar) {
+        m_bottom_field_row->setMinimumHeight(0);
+        m_bottom_field_row->setMaximumHeight(QWIDGETSIZE_MAX);
+        // NB: The field keeps as clear of the footer below it as it does of the top row above it at the top.
+        m_bottom_field_row->layout()->setContentsMargins(m_sidebar_inset - ring_room, SIDEBAR_FIELD_BOTTOM_MARGIN - ring_room, m_sidebar_inset - ring_room, SIDEBAR_FIELD_TOP_MARGIN - ring_room);
+    } else {
+        m_bottom_field_row->setFixedHeight(TOOLBAR_BOTTOM_LINE_HEIGHT + toolbar_height(false));
+        m_bottom_field_row->layout()->setContentsMargins(TOOLBAR_HORIZONTAL_MARGIN - ring_room, TOOLBAR_BOTTOM_LINE_HEIGHT, TOOLBAR_HORIZONTAL_MARGIN - ring_room, 0);
+    }
+    if (m_field_panel)
+        update_field_panel();
+}
+
+void WindowToolbar::update_bottom_field_row()
+{
+    if (!m_bottom_field_row)
+        return;
+    m_bottom_field_row->setVisible(field_is_at_bottom() && isVisible());
+}
+
+bool WindowToolbar::park_field_editing()
+{
+    if (!m_location_edit || !m_location_edit->is_editing_location() || !m_location_edit->hasFocus() || m_location_edit->has_parked_editing_session())
+        return false;
+    m_location_edit->park_editing_session();
+    return m_location_edit->has_parked_editing_session();
+}
+
+void WindowToolbar::resume_field_editing()
+{
+    QPointer<LocationEdit> location_edit = m_location_edit;
+    if (!location_edit || !location_edit->has_parked_editing_session())
+        return;
+
+    auto resume = [location_edit] {
+        if (!location_edit || !location_edit->has_parked_editing_session() || !location_edit->isVisible())
+            return;
+        // NB: A field that kept the focus all along hears of no focus change, so it picks its session up itself.
+        if (location_edit->hasFocus()) {
+            location_edit->resume_parked_editing_session();
+            return;
+        }
+#if defined(AK_OS_MACOS)
+        make_appkit_window_first_responder(*location_edit);
+#endif
+        location_edit->setFocus(Qt::OtherFocusReason);
+    };
+    // NB: A slot that moved under an already visible parent is only shown again on the next turn of the event loop,
+    //     and the field's panel with it.
+    if (location_edit->isVisible())
+        resume();
+    else
+        QTimer::singleShot(0, location_edit.data(), resume);
 }
 
 void WindowToolbar::update_chrome_style()
@@ -2060,6 +2317,8 @@ void WindowToolbar::update_chrome_style()
     row_palette.setColor(QPalette::Window, colors.toolbar);
     row_palette.setColor(QPalette::WindowText, colors.text);
     m_performance_monitor_row->setPalette(row_palette);
+    if (m_bottom_field_row)
+        m_bottom_field_row->update();
     if (m_field_panel) {
         m_field_panel->setStyleSheet(style_sheet);
         m_field_panel->round_corners();
@@ -2087,9 +2346,17 @@ void WindowToolbar::recreate_icons()
     update_window_control_icons();
 }
 
+// The identity whose downloads the window's button and popover show. A window whose current tab's identity is not yet
+// known, as a restored tab that has not loaded, shows the default identity's, which have no identity ID.
+static String downloads_identity_of(BrowserWindow const& window)
+{
+    auto scope = NerdTelemetry::scope_of(window);
+    return scope.has_value() ? scope->identity_id : String {};
+}
+
 void WindowToolbar::update_downloads_button()
 {
-    auto downloads = RemoteDownloads::the().downloads_of_session(m_is_private);
+    auto downloads = RemoteDownloads::the().downloads_of_identity(m_is_private, downloads_identity_of(browser_window()));
     auto button_state = downloads_button_state(downloads);
 
     if (!button_state.has_downloads && m_downloads_popover)
@@ -2114,12 +2381,28 @@ void WindowToolbar::update_downloads_button()
     }
 }
 
+// The scope whose downloads the popover describes in full while Nerd Mode is on, or nothing while it is off.
+static Optional<NerdScope> downloads_nerd_scope(BrowserWindow const& window)
+{
+    if (!NerdTelemetry::the().is_enabled())
+        return {};
+    return NerdTelemetry::scope_of(window);
+}
+
+// The downloads of the window's own identity, which the popover lists and its "Clear finished" clears. A named
+// identity's downloads are never another's (NerdMode.md rule 5). A private window's identity is the private one, whose
+// downloads have no identity ID, as the default one's have none.
+static Vector<WebView::FileDownloader::Download> downloads_of_window_identity(BrowserWindow const& window, WebView::IsPrivate is_private)
+{
+    return RemoteDownloads::the().downloads_of_identity(is_private, downloads_identity_of(window));
+}
+
 void WindowToolbar::update_downloads_popover()
 {
     if (!m_downloads_popover || !m_downloads_popover->isVisible())
         return;
 
-    if (m_downloads_popover->set_downloads(RemoteDownloads::the().downloads_of_session(m_is_private)))
+    if (m_downloads_popover->set_downloads(downloads_of_window_identity(browser_window(), m_is_private), downloads_nerd_scope(browser_window())))
         position_downloads_popover();
 }
 
@@ -2374,7 +2657,7 @@ void WindowToolbar::show_feedback_popover()
 // The downloads hang from the downloads button. Without any, the downloads page opens instead.
 void WindowToolbar::show_downloads_popover()
 {
-    auto downloads = RemoteDownloads::the().downloads_of_session(m_is_private);
+    auto downloads = downloads_of_window_identity(browser_window(), m_is_private);
     if (!downloads_button_state(downloads).has_downloads) {
         m_open_downloads_page_action->trigger();
         return;
@@ -2383,6 +2666,7 @@ void WindowToolbar::show_downloads_popover()
 
     if (!m_downloads_popover) {
         m_downloads_popover = new DownloadsPopover(this);
+        QObject::connect(&NerdTelemetry::the(), &NerdTelemetry::nerd_mode_toggled, m_downloads_popover, [this] { update_downloads_popover(); });
         m_downloads_popover->on_visibility_change = [this](bool visible) {
             m_downloads_button->setChecked(visible);
         };
@@ -2405,7 +2689,7 @@ void WindowToolbar::show_downloads_popover()
                 RemoteDownloads::the().show_in_folder(id);
         };
         m_downloads_popover->on_clear_finished = [this] {
-            RemoteDownloads::the().prune_inactive_downloads(m_is_private);
+            RemoteDownloads::the().prune_inactive_downloads_of_identity(m_is_private, downloads_identity_of(browser_window()));
             update_downloads_popover();
         };
         m_downloads_popover->on_open_all_downloads = [this] {
@@ -2416,7 +2700,7 @@ void WindowToolbar::show_downloads_popover()
     }
 
     m_downloads_popover->update_chrome_style(palette());
-    (void)m_downloads_popover->set_downloads(RemoteDownloads::the().downloads_of_session(m_is_private));
+    (void)m_downloads_popover->set_downloads(downloads, downloads_nerd_scope(browser_window()));
     position_downloads_popover();
     m_downloads_popover->show();
     position_downloads_popover();
@@ -2456,7 +2740,9 @@ void WindowToolbar::download_added(WebView::FileDownloader::Download const& down
     if (download.is_private != m_is_private)
         return;
     update_downloads_button();
-    if (browser_window().isActiveWindow()) {
+    // NB: The popover lists the downloads of the window's identity only, so another identity's download, as from a
+    //     tab of it in this window, does not open it, nor the downloads page in its place.
+    if (browser_window().isActiveWindow() && download.identity_id == downloads_identity_of(browser_window())) {
         show_downloads_popover();
         return;
     }

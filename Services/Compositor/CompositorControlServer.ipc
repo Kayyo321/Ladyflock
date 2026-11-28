@@ -31,6 +31,10 @@ endpoint CompositorControlServer
     [RustReceiver] viewport_size_updated(Web::CompositorContextId context_id, Gfx::IntSize viewport_size, double device_pixel_ratio, Compositing::WindowResizingInProgress window_resize_in_progress) =|
     [RustReceiver] set_ui_overlays(Web::CompositorContextId context_id, Compositing::UIOverlays overlays) =|
     [RustReceiver] set_display_metadata(Web::CompositorContextId context_id, Optional<u64> display_id, double refresh_rate) =|
+    // Nerd Mode: starts a collection of the context's frame statistics under the id given, from nothing, or with no id
+    // stops it. The compositor sends what it collects to the bound presentation, at most twice a second and only while
+    // the context is visible, tagged with the id.
+    [RustReceiver] set_frame_stats_collection(Web::CompositorContextId context_id, Optional<u64> collection_id) =|
 
     set_context_visibility(Web::CompositorContextId context_id, Compositing::ContextVisibility visibility) =|
     [RustReceiver] set_context_presents_from_cpu_memory(Web::CompositorContextId context_id, bool presents_from_cpu_memory) =|

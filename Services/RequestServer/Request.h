@@ -33,6 +33,7 @@
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/RequestTimingInfo.h>
 #include <LibRequests/RequestTransferLease.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <LibURL/URL.h>
 #include <RequestServer/AlternativeServices.h>
 #include <RequestServer/CacheLevel.h>
@@ -107,7 +108,12 @@ public:
     // goes to the status socket instead of to a client. The exporting client is told the request was transferred.
     ErrorOr<Requests::ExportedRequest> export_response();
 
+    // Whether responses read their connection's HTTP version and TLS session for the client. Only Nerd Mode asks for it.
+    static void set_connection_details_enabled(bool);
     static void set_performance_monitor_enabled(bool);
+    // The epoch that requests and WebSockets starting from now on report their bytes under.
+    static void set_network_attribution_epoch(u64);
+    static u64 network_attribution_epoch();
     static Vector<Requests::NetworkUsage> take_network_usage();
     static void add_network_usage(Requests::NetworkUsage const&);
     void set_performance_origin(int client_id, u64 page_id);
@@ -306,6 +312,7 @@ private:
 
     u32 acquire_status_code() const;
     Requests::RequestTimingInfo acquire_timing_info() const;
+    Optional<Requests::ResponseConnectionInfo> capture_connection_info() const;
 
     Requests::NetworkUsage m_performance_origin;
     u64 m_performance_generation { 0 };
@@ -393,6 +400,8 @@ private:
     // Cache the first spelling of each header name to avoid repeated HeaderList searches.
     HashTable<ByteString, CaseInsensitiveASCIIStringTraits> m_received_response_header_names;
     bool m_sent_response_headers_to_client { false };
+    bool m_did_capture_connection_info { false };
+    Optional<Requests::ResponseConnectionInfo> m_connection_info;
 
     AllocatingMemoryStream m_response_buffer;
     RefPtr<Core::Notifier> m_client_writer_notifier;

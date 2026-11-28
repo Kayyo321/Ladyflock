@@ -170,6 +170,120 @@
                 width: 12px;
                 height: 12px;
             }
+
+            /* Nerd Mode (NerdMode.md §5.13). The card is in the page from the start and only shown while the class is
+               set, so turning Nerd Mode on or off moves nothing above it. */
+            :root:not(.nerd-mode) .nerd-only {
+                display: none;
+            }
+
+            .nerd-card {
+                width: 100%;
+                max-width: 460px;
+                margin-top: 16px;
+                padding: 14px 16px 14px 18px;
+                box-sizing: border-box;
+                border-radius: 8px;
+                background: var(--page);
+                box-shadow: inset 0 0 0 1px var(--separator);
+            }
+
+            .nerd-card h2 {
+                margin: 0 0 10px;
+                font-size: 13px;
+                font-weight: 600;
+            }
+
+            .nerd-card dl {
+                display: grid;
+                grid-template-columns: 128px minmax(0, 1fr);
+                row-gap: 6px;
+                margin: 0;
+                font-size: 12px;
+                line-height: 1.4;
+            }
+
+            .nerd-card dt {
+                color: var(--muted);
+            }
+
+            .nerd-card dd {
+                overflow-wrap: anywhere;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-variant-numeric: tabular-nums;
+            }
+
+            .nerd-card h3 {
+                margin: 14px 0 6px;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            /* The live figures change once a second, so each column keeps its width and no row reflows. */
+            #nerd-processes {
+                width: 100%;
+                border-collapse: collapse;
+                font-size: 12px;
+                font-variant-numeric: tabular-nums;
+            }
+
+            #nerd-processes th {
+                padding: 0 0 4px;
+                color: var(--muted);
+                font-weight: 500;
+                text-align: end;
+            }
+
+            #nerd-processes th:first-child,
+            #nerd-processes td:first-child {
+                text-align: start;
+            }
+
+            #nerd-processes td {
+                padding: 2px 0;
+                border-top: 1px solid var(--separator);
+                text-align: end;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            }
+
+            #nerd-processes .number {
+                width: 9ch;
+            }
+
+            .nerd-note {
+                margin: 8px 0 0;
+                color: var(--muted);
+                font-size: 12px;
+            }
+
+            .nerd-actions {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 8px 12px;
+                margin-top: 14px;
+                padding-top: 12px;
+                border-top: 1px solid var(--separator);
+                font-size: 12px;
+            }
+
+            .nerd-actions label {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                color: var(--text);
+            }
+
+            @media (max-width: 480px) {
+                .nerd-card dl {
+                    grid-template-columns: 1fr;
+                    row-gap: 2px;
+                }
+
+                .nerd-card dd + dt {
+                    margin-top: 6px;
+                }
+            }
         </style>
     </head>
     <body>
@@ -282,6 +396,35 @@
                 <a href="about:licenses" target="_blank">Licenses</a>
             </div>
         </div>
+        <section class="nerd-card nerd-only" id="nerd-diagnostics" aria-labelledby="nerd-title">
+            <h2 id="nerd-title">Nerd Diagnostics</h2>
+            <dl id="nerd-facts"></dl>
+            <h3 id="nerd-live-title">Browser, live</h3>
+            <dl id="nerd-live" aria-labelledby="nerd-live-title"></dl>
+            <table id="nerd-processes" aria-labelledby="nerd-live-title" hidden>
+                <thead>
+                    <tr>
+                        <th scope="col">Process type</th>
+                        <th scope="col" class="number">Count</th>
+                        <th scope="col" class="number">Memory</th>
+                        <th scope="col" class="number">CPU</th>
+                    </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+            <p class="nerd-note" id="nerd-waiting">Waiting for the first browser-wide sample…</p>
+            <div class="nerd-actions">
+                <button class="copy" id="copy-system-report" type="button">Copy system report</button>
+                <label>
+                    <input type="checkbox" id="include-local-details" />
+                    Include local details
+                </label>
+            </div>
+            <p class="nerd-note" id="local-details-note">
+                Local details are the command line, paths, profile name and GPU identity, which can identify this
+                computer. They are left out unless included here.
+            </p>
+        </section>
         <script type="module">
             const copyButton = document.querySelector("#copy");
             let detailsText = "";
@@ -343,6 +486,109 @@
                 navigator.clipboard.writeText(detailsText);
             });
 
+            let nerdDiagnostics = null;
+
+            function setNerdMode(enabled) {
+                const wasEnabled = document.documentElement.classList.contains("nerd-mode");
+                document.documentElement.classList.toggle("nerd-mode", enabled === true);
+                if (enabled === true && !wasEnabled) ladybird.sendMessage("loadNerdDiagnostics");
+            }
+
+            function fillList(list, rows) {
+                list.replaceChildren();
+                for (const [term, description] of rows) {
+                    if (description === undefined || description === null || description === "") continue;
+                    const termElement = document.createElement("dt");
+                    termElement.textContent = term;
+                    const descriptionElement = document.createElement("dd");
+                    descriptionElement.textContent = description;
+                    list.append(termElement, descriptionElement);
+                }
+            }
+
+            // Only the rows' text changes on each sample, so the table keeps its rows and the focus stays put.
+            function fillProcesses(types) {
+                const table = document.querySelector("#nerd-processes");
+                const body = table.querySelector("tbody");
+                table.hidden = !Array.isArray(types) || types.length === 0;
+                if (table.hidden) return;
+                while (body.rows.length > types.length) body.deleteRow(-1);
+                types.forEach((type, index) => {
+                    const row = body.rows[index] ?? body.insertRow();
+                    const cells = [type.type, String(type.count), type.memory, type.cpu];
+                    cells.forEach((text, cellIndex) => {
+                        const cell = row.cells[cellIndex] ?? row.insertCell();
+                        if (cell.textContent !== text) cell.textContent = text;
+                    });
+                });
+            }
+
+            function renderNerdDiagnostics(diagnostics) {
+                nerdDiagnostics = diagnostics;
+                const qt =
+                    diagnostics.qtRuntimeVersion === diagnostics.qtBuildVersion
+                        ? diagnostics.qtRuntimeVersion
+                        : `${diagnostics.qtRuntimeVersion} (built with ${diagnostics.qtBuildVersion})`;
+                fillList(document.querySelector("#nerd-facts"), [
+                    ["Commit", diagnostics.commit],
+                    ["Build", diagnostics.buildConfiguration],
+                    ["Channel", diagnostics.releaseChannel],
+                    ["Qt", qt],
+                    ["Painting", diagnostics.gpuPainting ? "GPU" : "CPU"],
+                    ["Presentation GPU", diagnostics.presentationGpuDevice],
+                    ["Sandbox", diagnostics.sandboxEnabled ? "Enabled" : "Disabled"],
+                    ["SQL database", diagnostics.usesSqlDatabase ? "Enabled" : "Disabled"],
+                    [
+                        "Profile",
+                        diagnostics.profileIsTemporary
+                            ? `${diagnostics.profileIdentifier} (temporary)`
+                            : diagnostics.profileIdentifier,
+                    ],
+                    ["Data directory", diagnostics.dataDirectory],
+                    ["Config directory", diagnostics.configDirectory],
+                    ["Executable", diagnostics.executablePath],
+                    ["Command line", diagnostics.commandLine],
+                    ["Scope", diagnostics.scope],
+                    ["Identity", diagnostics.identity],
+                ]);
+
+                const live = diagnostics.live ?? {};
+                const tabs = live.tabs;
+                const memory = live.memory ? `${live.isPartial ? "≥" : ""}${live.memory}` : undefined;
+                fillList(document.querySelector("#nerd-live"), [
+                    ["Memory", memory],
+                    ["CPU", live.cpu],
+                    ["Processes", live.processCount !== undefined ? String(live.processCount) : undefined],
+                    ["HTTP disk cache", live.diskCache],
+                    [
+                        "Tabs",
+                        tabs
+                            ? `${tabs.total} (${tabs.loaded} loaded, ${tabs.deferred} not loaded, ${tabs.discarded} discarded)`
+                            : undefined,
+                    ],
+                ]);
+                fillProcesses(live.byType);
+                const waiting = document.querySelector("#nerd-waiting");
+                waiting.textContent = live.isPartial
+                    ? "Some processes had no reading, so the totals leave them out."
+                    : "Waiting for the first browser-wide sample…";
+                waiting.hidden = live.memory !== undefined && !live.isPartial;
+            }
+
+            document.querySelector("#copy-system-report").addEventListener("click", () => {
+                if (!nerdDiagnostics) return;
+                const includeLocalDetails = document.querySelector("#include-local-details").checked;
+                navigator.clipboard.writeText(
+                    includeLocalDetails ? nerdDiagnostics.systemReportWithLocalDetails : nerdDiagnostics.systemReport
+                );
+            });
+
+            // A page that comes back into view catches up rather than waiting for the next sample.
+            document.addEventListener("visibilitychange", () => {
+                if (!document.hidden && document.documentElement.classList.contains("nerd-mode"))
+                    ladybird.sendMessage("loadNerdDiagnostics");
+            });
+
             document.addEventListener("WebUILoaded", () => {
                 ladybird.sendMessage("loadVersionInfo");
             });
@@ -350,6 +596,11 @@
             document.addEventListener("WebUIMessage", event => {
                 if (event.detail.name === "renderVersionInfo") {
                     renderVersionInfo(event.detail.data);
+                    setNerdMode(event.detail.data.nerdMode);
+                } else if (event.detail.name === "nerdModeChanged") {
+                    setNerdMode(event.detail.data);
+                } else if (event.detail.name === "nerdDiagnostics") {
+                    renderNerdDiagnostics(event.detail.data);
                 } else if (event.detail.name === "markColorChanged") {
                     applyMarkColors(event.detail.data);
                 }

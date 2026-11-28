@@ -5,7 +5,11 @@
  */
 
 #include <LibCompositing/PictureInPictureControls.h>
+#include <UI/Qt/Application.h>
+#include <UI/Qt/NerdOverlayPill.h>
+#include <UI/Qt/NerdWindowPresentation.h>
 #include <UI/Qt/PictureInPictureWindow.h>
+#include <UI/Qt/StringUtils.h>
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WindowScreenObserver.h>
 
@@ -15,6 +19,7 @@
 #include <QNativeGestureEvent>
 #include <QResizeEvent>
 #include <QScreen>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
@@ -36,6 +41,9 @@ namespace Ladybird {
 
 static constexpr int screen_edge_margin = 16;
 static constexpr int resize_margin = 6;
+static constexpr int nerd_pill_gap = 8;
+static constexpr int nerd_pill_height = 22;
+static constexpr int nerd_pill_refresh_interval_ms = 500;
 
 static Qt::WindowFlags window_flags()
 {
@@ -96,6 +104,20 @@ public:
         m_view->installEventFilter(this);
         // The window's controls, and its page's, show on hover, which works while Ladybird is in the background too.
         m_view->set_follows_mouse_while_inactive(true);
+        // NB: The view repaints for each frame it is given, which the Nerd Mode pill counts while it shows. The view's own
+        //     handling comes first and is kept.
+        m_video_size = video_size;
+        auto view_did_paint = AK::move(m_view->on_ready_to_paint);
+        m_view->on_ready_to_paint = [this, view_did_paint = AK::move(view_did_paint)] {
+            if (view_did_paint)
+                view_did_paint();
+            if (m_frame_rate.is_running())
+                m_frame_rate.did_present(MonotonicTime::now());
+        };
+        m_nerd_pill_timer = new QTimer(this);
+        m_nerd_pill_timer->setInterval(nerd_pill_refresh_interval_ms);
+        connect(m_nerd_pill_timer, &QTimer::timeout, this, [this] { update_nerd_pill(); });
+
         m_view->on_finish_handling_mouse_event = [this](Web::MouseEvent const& event, Web::EventResult result) {
             if (event.type == Web::MouseEvent::Type::MouseDown)
                 page_did_handle_press(result);
@@ -144,12 +166,22 @@ public:
         });
     }
 
+    virtual ~PictureInPictureWindow() override
+    {
+        hide_nerd_pill();
+    }
+
     virtual Gfx::IntSize size() const override { return { width(), height() }; }
     virtual String handle() const override { return m_view->handle(); }
-    virtual void hide() override { QWidget::hide(); }
+    virtual void hide() override
+    {
+        hide_nerd_pill();
+        QWidget::hide();
+    }
 
     virtual void set_video_size(Gfx::IntSize video_size) override
     {
+        m_video_size = video_size;
         // The limits change with the video's shape first, so that they allow the window's new size.
         set_size_limits(video_size);
 
@@ -179,6 +211,12 @@ private:
             return false;
 
         switch (event->type()) {
+        case QEvent::Enter:
+            show_nerd_pill();
+            return false;
+        case QEvent::Leave:
+            hide_nerd_pill();
+            return false;
         case QEvent::MouseButtonPress: {
             auto* mouse_event = static_cast<QMouseEvent*>(event);
             if (mouse_event->button() != Qt::LeftButton)
@@ -339,8 +377,59 @@ private:
             on_close(VideoKeepsPlaying::No);
     }
 
+    // In Nerd Mode, a pill at the top left corner shows the video's size and the frames the window presents while the
+    // pointer is over it (NerdMode.md §5.7). The view only announces the frames that the Compositor shows itself while
+    // something asks for them, so the pill asks only while it shows.
+    void show_nerd_pill()
+    {
+        if (!Application::settings().nerd_mode())
+            return;
+        if (!m_holds_frame_notification_interest) {
+            m_view->add_frame_notification_interest();
+            m_holds_frame_notification_interest = true;
+        }
+        if (!m_frame_rate.is_running())
+            m_frame_rate.start(MonotonicTime::now());
+        m_nerd_pill_timer->start();
+        update_nerd_pill();
+    }
+
+    void hide_nerd_pill()
+    {
+        if (m_nerd_pill_timer)
+            m_nerd_pill_timer->stop();
+        if (m_nerd_pill)
+            m_nerd_pill->hide_now();
+        if (m_holds_frame_notification_interest) {
+            m_view->remove_frame_notification_interest();
+            m_holds_frame_notification_interest = false;
+        }
+        m_frame_rate.stop();
+    }
+
+    void update_nerd_pill()
+    {
+        if (!Application::settings().nerd_mode() || !isVisible()) {
+            hide_nerd_pill();
+            return;
+        }
+        // The pill sits beside the close button the Compositor paints in the top left corner.
+        auto controls = Compositing::picture_in_picture_controls_geometry({ width(), height() }, 1.0);
+        auto const& close_button = controls.close_button;
+        QPoint position { close_button.x() + close_button.width() + nerd_pill_gap, close_button.y() + ((close_button.height() - nerd_pill_height) / 2) };
+        if (!m_nerd_pill)
+            m_nerd_pill = new NerdOverlayPill(*this);
+        auto text = nerd_picture_in_picture_text(m_video_size, m_frame_rate.frames_per_second(MonotonicTime::now()));
+        m_nerd_pill->show_text(qstring_from_ak_string(text), mapToGlobal(position));
+    }
+
     WebContentView* m_view { nullptr };
     WindowScreenObserver* m_screen_observer { nullptr };
+    Gfx::IntSize m_video_size;
+    NerdOverlayPill* m_nerd_pill { nullptr };
+    QTimer* m_nerd_pill_timer { nullptr };
+    NerdFrameRateMeter m_frame_rate;
+    bool m_holds_frame_notification_interest { false };
     Gfx::IntSize m_aspect_ratio;
 
     enum class PressClaim : u8 {

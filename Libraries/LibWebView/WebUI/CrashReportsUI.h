@@ -27,6 +27,13 @@ public:
         ByteString signature;
         String process;
         Optional<UnixDateTime> crashed_at;
+
+        // What Nerd Mode shows inline on each report, absent when the report does not say.
+        ByteString process_type;
+        ByteString signal_name;
+        Optional<u64> signal_number;
+        ByteString exit_code;
+        Optional<size_t> size_in_bytes;
     };
 
 private:

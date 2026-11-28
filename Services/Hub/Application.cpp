@@ -573,6 +573,15 @@ bool Application::supports_new_tab_dashboard() const
     return WebView::Application::supports_new_tab_dashboard();
 }
 
+bool Application::supports_address_bar_position() const
+{
+    if (m_host)
+        return m_host->supports_address_bar_position();
+    if (auto const* info = ui_info())
+        return info->supports_address_bar_position;
+    return WebView::Application::supports_address_bar_position();
+}
+
 bool Application::supports_private_browsing_windows() const
 {
     if (m_host)

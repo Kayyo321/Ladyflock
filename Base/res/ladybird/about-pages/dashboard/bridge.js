@@ -52,18 +52,26 @@ document.addEventListener("WebUIMessage", event => {
         const data = detail.data;
         if (expectedGeneration !== null && data.documentGeneration && data.documentGeneration !== expectedGeneration)
             return;
-        const handlers = eventListeners.get(data.event);
-        if (!handlers)
-            return;
-        for (const fn of [...handlers]) {
-            try {
-                fn(data.data);
-            } catch (e) {
-                console.error("Dashboard event handler error:", e);
-            }
-        }
+        notifyListeners(data.event, data.data);
+    } else if (detail.name === "nerdModeChanged" && typeof detail.data === "boolean") {
+        // Every open page of the browser's own gets this message, outside the board's own envelope, when Nerd Mode
+        // turns on or off. It says what the setting is now, so a repeated one changes nothing.
+        notifyListeners("nerdModeChanged", detail.data);
     }
 });
+
+function notifyListeners(eventName, payload) {
+    const handlers = eventListeners.get(eventName);
+    if (!handlers)
+        return;
+    for (const fn of [...handlers]) {
+        try {
+            fn(payload);
+        } catch (e) {
+            console.error("Dashboard event handler error:", e);
+        }
+    }
+}
 
 if (typeof window.ladybird !== "undefined" && typeof window.ladybird.sendMessage === "function") {
     resolveReady();

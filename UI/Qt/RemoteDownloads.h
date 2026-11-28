@@ -27,7 +27,9 @@ public:
     void did_update(Hub::DownloadState const&);
     void did_remove(u64 id, WebView::IsPrivate);
 
-    Vector<Download> downloads_of_session(WebView::IsPrivate) const;
+    // The downloads of one identity's sessions only, so a window never lists another identity's (NerdMode.md rule 5).
+    // An empty identity, or "default", is the default one; a private window's is the private one.
+    Vector<Download> downloads_of_identity(WebView::IsPrivate, StringView identity_id) const;
     Optional<Download const&> download(u64 id) const;
     Vector<WebView::FileDownloader::SegmentProgress> segment_progress(u64 id) const { return m_segments.get(id).value_or({}); }
     bool has_active_downloads() const;
@@ -38,7 +40,8 @@ public:
     void resume_download(u64 id);
     void open(u64 id);
     void show_in_folder(u64 id);
-    void prune_inactive_downloads(WebView::IsPrivate);
+    // The identity is spelled as for downloads_of_identity().
+    void prune_inactive_downloads_of_identity(WebView::IsPrivate, String identity_id);
     void pause_active_downloads();
     void cancel_unresumable_downloads();
 

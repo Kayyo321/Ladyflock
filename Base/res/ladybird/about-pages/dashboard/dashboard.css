@@ -1363,6 +1363,8 @@ html.is-gesturing .dash-mode-switch {
 
 .dash-customize-wrap {
     grid-column: 2;
+    /* The Nerd Mode pill above can be wider; keep this control its own size instead of stretching to that column. */
+    justify-self: end;
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
@@ -2341,5 +2343,256 @@ html.shelf-peeking .dash-shelf.is-open {
         padding: 0;
         gap: 0;
         font-size: 0;
+    }
+}
+
+/* --- Nerd Mode (NerdMode.md §5.11, §7) ----------------------------------------------- */
+
+/* Live figures use tabular numerals in a monospace face, and each readout reserves the width of its widest form so
+   nothing beside it moves when a sample arrives. The warm and high pressure colors are the page's own warning and
+   error tokens, which clear 4.5:1 on tiles in light and dark. A private board is dark whatever the system appearance,
+   so it takes their dark forms. */
+body.dashboard-page {
+    --nerd-warm: var(--warning);
+    --nerd-high: var(--error);
+}
+
+html.is-private body.dashboard-page {
+    --nerd-warm: #f2a33a;
+    --nerd-high: #ff9a8f;
+}
+
+.dash-nerd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
+.dash-nerd-pill {
+    grid-column: 2;
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--tile-edge);
+    border-radius: 13px;
+    background-color: var(--tile-bg);
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.dash-nerd-pill:hover {
+    background-color: color-mix(in srgb, var(--tile-bg) 88%, var(--text));
+}
+
+.dash-nerd-pill:focus-visible {
+    outline: 2px solid var(--focus-edge);
+    outline-offset: 2px;
+}
+
+.dash-nerd-pill-segment {
+    display: inline-block;
+    text-align: end;
+}
+
+.dash-nerd-pill-segment[hidden] {
+    display: none;
+}
+
+.dash-nerd-pill-separator {
+    padding-inline: 0.5ch;
+}
+
+.dash-nerd-pill-separator[hidden] {
+    display: none;
+}
+
+.health-facts.follows::before,
+.health-fact + .health-fact::before {
+    content: "·";
+    padding-inline: 0.5ch;
+}
+
+.dash-nerd-link {
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    color: var(--link);
+    font: inherit;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--link) 45%, transparent);
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
+.dash-nerd-link:focus-visible {
+    outline: 2px solid var(--focus-edge);
+    outline-offset: 1px;
+}
+
+.dash-nerd-link[hidden],
+.health-pid[hidden] {
+    display: none;
+}
+
+/* Browser Health */
+.health-icon-slot {
+    display: contents;
+}
+
+.health-main {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.health-nerd {
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.health-pid {
+    flex-shrink: 0;
+    min-inline-size: 9ch;
+    text-align: start;
+}
+
+.health-facts {
+    display: flex;
+    min-width: 0;
+    overflow: hidden;
+}
+
+/* Each kind of fact reserves its widest form ("Peak 999 MB", "999 fps", "DOM ≥999,999", "GC 999 MB*", "999 layers",
+   "99 procs", "Eligible in 59m 59s") plus its separator, so a row's facts stay in their columns from one sample to the next. */
+.health-fact {
+    flex-shrink: 0;
+}
+
+.health-fact[data-kind="peak"] {
+    min-inline-size: 13ch;
+}
+
+.health-fact[data-kind="fps"] {
+    min-inline-size: 9ch;
+}
+
+.health-fact[data-kind="dom"] {
+    min-inline-size: 14ch;
+}
+
+.health-fact[data-kind="gc"] {
+    min-inline-size: 12ch;
+}
+
+.health-fact[data-kind="layers"] {
+    min-inline-size: 12ch;
+}
+
+.health-fact[data-kind="procs"] {
+    min-inline-size: 10ch;
+}
+
+.health-fact[data-kind="discard"] {
+    min-inline-size: 21ch;
+}
+
+.health-pressure {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+
+.health-pressure[data-level="normal"] {
+    background-color: transparent;
+}
+
+.health-pressure[data-level="warm"] {
+    background-color: var(--nerd-warm);
+}
+
+.health-pressure[data-level="high"] {
+    background-color: var(--nerd-high);
+}
+
+/* "999.9% CPU · 999 MB*" */
+html.is-nerd .health-meta {
+    min-inline-size: 20ch;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+}
+
+/* Open Tabs */
+.tabs-nerd-pill {
+    flex-shrink: 0;
+    min-inline-size: 13ch;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background-color: var(--control);
+    text-align: end;
+    white-space: nowrap;
+}
+
+.tabs-nerd-pill[hidden] {
+    display: none;
+}
+
+/* Downloads */
+.dl-nerd {
+    display: block;
+}
+
+.dl-item .dl-nerd {
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+/* Privacy Summary */
+.priv-nerd {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin: 0;
+}
+
+.priv-nerd-row {
+    display: flex;
+    gap: 6px;
+}
+
+.priv-nerd-row dt {
+    font-family: inherit;
+    font-size: inherit;
+}
+
+.priv-nerd-row dd {
+    margin: 0;
+    color: var(--body);
+}
+
+/* Extensions Dock */
+.xdock-nerd {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.xdock-nerd-badge {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border: 1px solid var(--separator);
+    border-radius: 5px;
+}
+
+@media (forced-colors: active) {
+    .health-pressure {
+        forced-color-adjust: none;
+        border: 1px solid CanvasText;
     }
 }

@@ -61,6 +61,7 @@ public:
     Action& force_dark_action() { return *m_force_dark_action; }
     Action& toggle_vertical_tabs_expanded_action() { return *m_toggle_vertical_tabs_expanded_action; }
     Action& toggle_menu_bar_action() { return *m_toggle_menu_bar_action; }
+    Action& toggle_nerd_mode_action() { return *m_toggle_nerd_mode_action; }
     Action& toggle_inspector_action() { return *m_toggle_inspector_action; }
     Action& toggle_inspector_picker_action() { return *m_toggle_inspector_picker_action; }
     Action& open_inspector_console_action() { return *m_open_inspector_console_action; }
@@ -80,6 +81,7 @@ private:
     virtual void content_settings_changed() override;
     virtual void tab_settings_changed() override;
     virtual void config_variable_changed(WebView::ConfigVariableID) override;
+    virtual void nerd_mode_changed() override;
 
     void create_debug_menu(PageOptions const&);
     void update_force_dark_action();
@@ -108,6 +110,7 @@ private:
     RefPtr<Action> m_force_dark_action;
     RefPtr<Action> m_toggle_vertical_tabs_expanded_action;
     RefPtr<Action> m_toggle_menu_bar_action;
+    RefPtr<Action> m_toggle_nerd_mode_action;
     RefPtr<Action> m_toggle_inspector_action;
     RefPtr<Action> m_toggle_inspector_picker_action;
     RefPtr<Action> m_open_inspector_console_action;

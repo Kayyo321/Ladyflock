@@ -135,6 +135,12 @@ void CompositorPresentationClient::did_update_compositor_layers(Web::CompositorC
         page->did_update_compositor_layers(layers);
 }
 
+void CompositorPresentationClient::did_update_compositor_frame_stats(Web::CompositorContextId context_id, u64 collection_id, Compositing::CompositorFrameStats stats)
+{
+    if (auto* page = page_for_compositor_context_id(context_id); page && page->displays_tab())
+        page->view().did_update_compositor_frame_stats({}, context_id, collection_id, stats);
+}
+
 void CompositorPresentationClient::did_not_dispatch_input_event(Web::CompositorContextId context_id, u64 event_id)
 {
     if (auto* page = page_for_compositor_context_id(context_id))

@@ -21,6 +21,7 @@
 #include <RequestServer/CURL.h>
 #include <RequestServer/CertificateExceptions.h>
 #include <RequestServer/ConnectionFromClient.h>
+#include <RequestServer/Request.h>
 #include <RequestServer/Resolver.h>
 #include <RequestServer/ResourceSubstitutionMap.h>
 
@@ -153,6 +154,18 @@ public:
             return false;
         });
         return result.release_nonnull();
+    }
+
+    // Whether a message of the type for the request has arrived and is still unread.
+    template<typename MessageType>
+    bool has_unread(u64 request_id)
+    {
+        read_client_messages();
+        for (auto& message : m_messages) {
+            if (message->message_id() == MessageType::static_message_id() && static_cast<MessageType&>(*message).request_id() == request_id)
+                return true;
+        }
+        return false;
     }
 
     ByteBuffer read_whole_body(Core::EventLoop& event_loop, u64 request_id)
@@ -389,6 +402,58 @@ TEST_CASE(exported_response_is_delivered_and_cached_by_the_importing_request_ser
     EXPECT_EQ(cache_status->value, "read-from-cache"sv);
     (void)target.wait_for<Messages::RequestClient::RequestFinished>(event_loop, 31);
     EXPECT_EQ(http_server.request_count(), 1u);
+}
+
+// The connection a response arrived over is read by the RequestServer that fetched it, and goes with the response to
+// the RequestServer that imports it, to be reported before its headers to whoever adopts it there. A response read from
+// the disk cache came over no connection, so none is reported for it.
+TEST_CASE(connection_details_move_with_an_exported_response)
+{
+    Core::EventLoop event_loop;
+    TestServer source_server { "connection-export-source"sv };
+    TestServer target_server { "connection-export-target"sv };
+    DrippingServer http_server { patterned_body(64 * KiB), 16 * KiB, AK::Duration::from_milliseconds(2) };
+    auto url = http_server.url();
+    auto key = navigation_key_for(url);
+
+    RequestServer::Request::set_connection_details_enabled(true);
+
+    TestConnection navigator { source_server, ReadsBodies::No };
+    TestConnection source_ui { source_server, ReadsBodies::No };
+    navigator.start_request(1, url, key, true);
+    auto read = navigator.wait_for<Messages::RequestClient::ResponseConnectionInfoAvailable>(event_loop, 1);
+    EXPECT_EQ(read->info().http_version, Requests::ALPNHttpVersion::Http1_1);
+    EXPECT(!read->info().tls_version.has_value());
+    (void)navigator.wait_for<Messages::RequestClient::HeadersBecameAvailable>(event_loop, 1);
+    source_ui.adopt_request(navigator.client_id(), 1, 10, true, navigator.client_id());
+    (void)source_ui.wait_for<Messages::RequestClient::ResponseConnectionInfoAvailable>(event_loop, 10);
+    (void)source_ui.wait_for<Messages::RequestClient::HeadersBecameAvailable>(event_loop, 10);
+
+    auto exported = source_ui.export_request(10);
+    EXPECT(exported.has_value());
+    if (!exported.has_value())
+        return;
+    EXPECT(exported->connection_info.has_value());
+    (void)source_ui.wait_for<Messages::RequestClient::RequestTransferred>(event_loop, 10);
+
+    TestConnection target_ui { target_server, ReadsBodies::No };
+    TestConnection target { target_server };
+    target_ui.import_request(20, exported.release_value(), true);
+    (void)target_ui.wait_for<Messages::RequestClient::HeadersBecameAvailable>(event_loop, 20);
+    target.adopt_request(target_ui.client_id(), 20, 30, false, target_ui.client_id());
+    auto moved = target.wait_for<Messages::RequestClient::ResponseConnectionInfoAvailable>(event_loop, 30);
+    EXPECT_EQ(moved->info().http_version, Requests::ALPNHttpVersion::Http1_1);
+    (void)target.wait_for<Messages::RequestClient::RequestFinished>(event_loop, 30);
+    (void)target.read_whole_body(event_loop, 30);
+
+    target.start_request(31, url, key, false);
+    auto cached_headers = target.wait_for<Messages::RequestClient::HeadersBecameAvailable>(event_loop, 31);
+    auto cache_status = cached_headers->response_headers().first_matching([](auto const& header) { return header.name == HTTP::TEST_CACHE_STATUS_HEADER; });
+    EXPECT(cache_status.has_value() && cache_status->value == "read-from-cache"sv);
+    EXPECT(!target.has_unread<Messages::RequestClient::ResponseConnectionInfoAvailable>(31));
+    (void)target.wait_for<Messages::RequestClient::RequestFinished>(event_loop, 31);
+
+    RequestServer::Request::set_connection_details_enabled(false);
 }
 
 TEST_CASE(imported_response_whose_transfer_failed_is_not_cached)

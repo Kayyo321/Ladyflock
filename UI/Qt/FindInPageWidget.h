@@ -8,6 +8,7 @@
 
 #include <AK/kmalloc.h>
 #include <LibWebView/Forward.h>
+#include <UI/Qt/NerdWindowPresentation.h>
 #include <UI/Qt/WebContentView.h>
 
 #include <QCheckBox>
@@ -40,6 +41,10 @@ public:
 
     virtual ~FindInPageWidget() override;
 
+    // The page's renderer went away or a new document committed, so no request the bar sent is answered any more, and
+    // the next reply must not be timed from one of them (NerdMode.md §5.7).
+    void forget_pending_requests() { m_reply_latency.clear(); }
+
 public slots:
 
 private:
@@ -55,6 +60,7 @@ private:
     void update_chrome_style();
     void update_icons();
     void set_has_no_matches(bool);
+    void did_send_find_request();
 
     Tab* m_tab { nullptr };
     WebContentView* m_content_view { nullptr };
@@ -70,6 +76,8 @@ private:
     bool m_is_updating_chrome_style { false };
     bool m_has_no_matches { false };
     u64 m_selected_text_request_id { 0 };
+    // Each request the bar sends gets one reply, in order, which Nerd Mode times (NerdMode.md §5.7).
+    NerdReplyLatency m_reply_latency;
     // The bar slides down this far into place as it opens.
     qreal m_opening_offset { 0 };
     QVariantAnimation* m_opening_animation { nullptr };

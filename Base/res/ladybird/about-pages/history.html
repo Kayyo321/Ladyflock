@@ -65,6 +65,58 @@
                 padding: 0 10px;
             }
 
+            /* Nerd Mode's summary and per-entry lines. Their numbers keep their width as they change. */
+            .nerd-text {
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                line-height: 1.5;
+            }
+
+            .history-nerd-summary {
+                display: none;
+                margin: -10px 0 10px;
+                padding: 0 10px;
+            }
+
+            body.nerd-mode .history-nerd-summary {
+                display: block;
+            }
+
+            .entry-nerd {
+                display: none;
+            }
+
+            /* In Nerd Mode an entry takes a second line. The columns keep the first line's layout, so the time, title,
+               domain and menu stay on one line however narrow the page is. */
+            body.nerd-mode .history-entry {
+                display: grid;
+                grid-template-columns: auto 16px minmax(0, 1fr) fit-content(30%) auto;
+                align-items: center;
+                gap: 0 14px;
+                height: auto;
+                min-height: 32px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                box-sizing: border-box;
+            }
+
+            /* The line starts under the title and stays above the title's link so its text can be selected. */
+            body.nerd-mode .entry-nerd {
+                display: block;
+                position: relative;
+                z-index: 1;
+                grid-column: 3 / -1;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
+            body.nerd-mode .entry-domain {
+                max-width: none;
+                min-width: 0;
+            }
+
             .history-empty {
                 color: var(--muted);
                 padding: 36px 12px;
@@ -245,6 +297,7 @@
             <button id="clear-history" class="secondary-button">Clear history…</button>
         </div>
 
+        <div id="history-nerd-summary" class="history-nerd-summary nerd-text"></div>
         <div id="history-status" class="history-status">Loading history…</div>
         <div id="history-empty" class="history-empty hidden"></div>
         <div id="history-groups" class="history-groups"></div>
@@ -262,6 +315,12 @@
             const historyGroups = document.querySelector("#history-groups");
             const historyActions = document.querySelector("#history-actions");
             const loadMoreButton = document.querySelector("#load-more");
+            const historyNerdSummary = document.querySelector("#history-nerd-summary");
+
+            const countFormatter = new Intl.NumberFormat([], { maximumFractionDigits: 0 });
+            const scoreFormatter = new Intl.NumberFormat([], { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const timingFormatter = new Intl.NumberFormat([], { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const STORAGE_BACKEND_LABELS = { SQL: "SQL", transient: "Transient", disabled: "Not kept" };
 
             const timeFormatter = new Intl.DateTimeFormat([], { timeStyle: "short" });
             const todayFormatter = new Intl.DateTimeFormat([], { weekday: "long", month: "long", day: "numeric" });
@@ -280,7 +339,53 @@
                 hasMore: false,
                 isLoading: false,
                 query: "",
+                storageBackend: null,
+                queryTimeMs: null,
             };
+
+            function setNerdMode(enabled) {
+                document.body.classList.toggle("nerd-mode", enabled === true);
+            }
+
+            function isoTimestamp(milliseconds) {
+                return new Date(milliseconds).toISOString().replace(/\.\d{3}Z$/, "Z");
+            }
+
+            function hasTime(milliseconds) {
+                return milliseconds !== null && milliseconds !== undefined && milliseconds > 0;
+            }
+
+            function entryNerdText(entry) {
+                const parts = [
+                    `visits: ${countFormatter.format(entry.visitCount)} (direct: ${countFormatter.format(entry.directVisitCount ?? 0)})`,
+                    `score: ${scoreFormatter.format(entry.decayedVisitScore ?? 0)} (direct: ${scoreFormatter.format(entry.decayedDirectScore ?? 0)})`,
+                ];
+                if (entry.siteKey) parts.push(`site: ${entry.siteKey}`);
+                if (hasTime(entry.lastVisitedTime)) parts.push(isoTimestamp(entry.lastVisitedTime));
+                return parts.join(" · ");
+            }
+
+            // The times the ranking uses, which the line has no room for.
+            function entryNerdTooltip(entry) {
+                const parts = [];
+                if (hasTime(entry.lastQualifyingVisitTime))
+                    parts.push(`Last qualifying visit: ${isoTimestamp(entry.lastQualifyingVisitTime)}`);
+                if (hasTime(entry.lastDirectVisitTime))
+                    parts.push(`Last direct visit: ${isoTimestamp(entry.lastDirectVisitTime)}`);
+                if (hasTime(entry.scoreUpdatedAt)) parts.push(`Score updated: ${isoTimestamp(entry.scoreUpdatedAt)}`);
+                return parts.join("\n");
+            }
+
+            function renderNerdSummary() {
+                const parts = [];
+                if (state.storageBackend)
+                    parts.push(`Storage: ${STORAGE_BACKEND_LABELS[state.storageBackend] ?? state.storageBackend}`);
+                const count = state.entries.length;
+                parts.push(`${countFormatter.format(count)} ${count === 1 ? "entry" : "entries"} loaded`);
+                if (state.queryTimeMs !== null && state.queryTimeMs !== undefined)
+                    parts.push(`query ${timingFormatter.format(state.queryTimeMs)} ms`);
+                historyNerdSummary.textContent = parts.join(" · ");
+            }
 
             function startOfDay(date) {
                 return new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -450,6 +555,11 @@
                     }),
                     createElement("span", { className: "entry-domain", textContent: entryDomain(entry) }),
                     createEntryMenu(entry, title),
+                    createElement("div", {
+                        className: "entry-nerd nerd-text",
+                        textContent: entryNerdText(entry),
+                        title: entryNerdTooltip(entry),
+                    }),
                 ]);
             }
 
@@ -521,6 +631,7 @@
             }
 
             function render() {
+                renderNerdSummary();
                 renderStatus();
                 renderEntries();
                 renderEmptyState();
@@ -572,12 +683,20 @@
             });
 
             document.addEventListener("WebUIMessage", event => {
+                if (event.detail.name === "nerdModeChanged") {
+                    setNerdMode(event.detail.data);
+                    return;
+                }
+
                 if (event.detail.name !== "loadHistoryEntries") return;
 
                 const data = event.detail.data;
+                setNerdMode(data.nerdMode);
                 if (data.requestId !== latestRequestId) return;
 
                 state.isLoading = false;
+                state.storageBackend = data.storageBackend ?? null;
+                state.queryTimeMs = data.queryTimeMs ?? null;
                 state.hasMore = Boolean(data.hasMore);
                 state.query = data.query || "";
 

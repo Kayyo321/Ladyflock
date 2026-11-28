@@ -21,6 +21,7 @@ set(SOURCES
     BrowserProcess.cpp
     CompositorClient.cpp
     CompositorPresentationClient.cpp
+    ConnectionDetailsDemand.cpp
     CookieJar.cpp
     CrashReport.cpp
     CrashReportDiagnostics.cpp
@@ -81,8 +82,10 @@ set(SOURCES
     ProcessSnapshot.cpp
     TabDiscarder.cpp
     TabIndicators.cpp
+    TabNerdStats.cpp
     TabPerformanceStats.cpp
     TabPerformanceMonitor.cpp
+    TelemetrySampling.cpp
     ProcessMonitor.cpp
     Profile.cpp
     ReportSubmission.cpp

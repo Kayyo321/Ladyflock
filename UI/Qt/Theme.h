@@ -119,6 +119,17 @@ TextSelectionColors panel_text_selection(QPalette::ColorGroup, QColor const& tex
 // The accent, deep enough that white text on it stays clear.
 QColor accent_fill();
 
+// The base color a tinted color theme is made from, which is both its tint and its accent, or nothing for Neutral.
+// Other surfaces borrow them as named hues, such as Saffron for warmth and Cherry for alarm.
+Optional<QColor> color_theme_base_color(WebView::ColorTheme);
+
+// https://www.w3.org/TR/WCAG21/#dfn-contrast-ratio
+float contrast_ratio(QColor const&, QColor const&);
+
+// The color, made lighter on a dark background or darker on a light one until it has at least the given contrast with
+// it: 4.5 for text, 3 for marks that are not text (WCAG 1.4.3 and 1.4.11).
+QColor with_minimum_contrast(QColor, QColor const& background, float minimum_ratio);
+
 // The accent as browser-owned pages show it on their tiles, in the light or dark appearance of the page: a color that
 // clears 3:1 on a tile, and a fill that white text on it stays clear on. It follows the color theme, then the desktop's
 // accent, then the system's.

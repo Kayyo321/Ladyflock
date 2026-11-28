@@ -1310,6 +1310,8 @@ void Page::did_complete_window_rect_request(u64 completion_id)
 
 void Page::did_receive_network_activity(Fetch::Engine::Event::NetworkActivity const& network_activity)
 {
+    client().page_did_observe_network_activity(network_activity);
+
     auto request_id = network_activity.request_id.value();
     network_activity.activity.visit(
         [&](Fetch::Engine::Event::NetworkActivity::RequestStarted const& started) {

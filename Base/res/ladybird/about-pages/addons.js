@@ -20,6 +20,15 @@ let searchQuery = "";
 let searchPage = 1;
 let catalogEntries = [];
 let catalogAvailable = false;
+// What Nerd Mode shows of each extension (NerdMode.md §5.12) is always in the cards and only revealed by this class, so
+// turning it on or off moves nothing else and keeps the focus where it is.
+let supportMatrix = null;
+// Which extensions this page's last update check could not check, and whether it made one.
+const lastUpdateCheck = { made: false, failedIds: new Set() };
+
+function setNerdMode(enabled) {
+    document.documentElement.classList.toggle("nerd-mode", enabled === true);
+}
 
 function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -145,6 +154,10 @@ byId("update-all").addEventListener("click", event => {
 });
 
 function updatesChecked(data) {
+    if (!data.error) {
+        lastUpdateCheck.made = true;
+        lastUpdateCheck.failedIds = new Set(Array.isArray(data.failed_ids) ? data.failed_ids : []);
+    }
     if (data.summary) renderInstalled(data.summary);
     if (data.error) {
         finishAction(data.error, true);
@@ -337,6 +350,103 @@ review.addEventListener("keydown", event => {
     }
 });
 
+// A permission that names sites rather than an API, which Manifest V2 lists with the others.
+function isHostPattern(permission) {
+    return permission === "<all_urls>" || permission.includes("://") || permission.startsWith("*");
+}
+
+function badge(text, tone) {
+    const node = element("span", text, "nerd-badge");
+    if (tone) node.dataset.tone = tone;
+    return node;
+}
+
+function updateStatus(ext) {
+    if (ext.update_version) return "Update " + ext.update_version + " available";
+    if (lastUpdateCheck.failedIds.has(ext.extension_id)) return "Last check on this page failed";
+    if (ext.can_check_update) {
+        return lastUpdateCheck.made
+            ? "No newer version found by this page's check"
+            : "Not checked from this page; checks only on request";
+    }
+    if (ext.source === "unpacked") return "Not updated: unpacked";
+    return "Updated from a file only";
+}
+
+// The extension against the support matrix: whether this exact version was tested in Ladyflock, and which of its
+// permissions and manifest keys Ladyflock does not support. Every badge says what it means in words.
+function supportBadges(ext) {
+    const badges = [];
+    if (!supportMatrix) return badges;
+    const tested = (supportMatrix.tested_versions || []).some(
+        entry => entry.addon_id === ext.extension_id && entry.version === ext.version
+    );
+    badges.push(tested ? badge("Tested version", "good") : badge("Untested version"));
+
+    const supportedPermissions = new Set(supportMatrix.permissions || []);
+    const apiPermissions = (ext.api_permissions || []).filter(permission => !isHostPattern(permission));
+    const unsupportedPermissions = apiPermissions.filter(permission => !supportedPermissions.has(permission));
+    if (apiPermissions.length) {
+        badges.push(
+            badge(
+                apiPermissions.length - unsupportedPermissions.length + "/" + apiPermissions.length + " permissions supported",
+                unsupportedPermissions.length ? "warning" : "good"
+            )
+        );
+    }
+    if (unsupportedPermissions.length) badges.push(badge("Unsupported: " + unsupportedPermissions.join(", "), "warning"));
+
+    const supportedKeys = new Set(supportMatrix.manifest_keys || []);
+    const unsupportedKeys = (ext.manifest_keys || []).filter(key => !supportedKeys.has(key));
+    if (Array.isArray(ext.manifest_keys)) {
+        badges.push(
+            unsupportedKeys.length
+                ? badge("Unsupported keys: " + unsupportedKeys.join(", "), "warning")
+                : badge("All manifest keys supported", "good")
+        );
+    }
+    return badges;
+}
+
+function nerdDetails(ext) {
+    const details = element("div", undefined, "nerd-only nerd-extension");
+    const facts = element("dl");
+    const fact = (term, description) => {
+        if (description === undefined || description === "") return;
+        facts.append(element("dt", term), element("dd", description));
+    };
+    fact("ID", ext.extension_id);
+    if (ext.manifest_version) fact("Manifest", "Version " + ext.manifest_version);
+    const apiPermissions = (ext.api_permissions || []).filter(permission => !isHostPattern(permission));
+    if (Array.isArray(ext.api_permissions)) {
+        const optional = (ext.optional_api_permissions || []).length;
+        fact("API permissions", apiPermissions.length + (optional ? " · " + optional + " optional" : ""));
+    }
+    const optionalHosts = ext.optional_host_permission_count || 0;
+    fact(
+        "Site permissions",
+        (ext.host_permissions || []).length +
+            " requested" +
+            (optionalHosts ? " · " + optionalHosts + " optional" : "") +
+            " · " +
+            (ext.granted_hosts || []).length +
+            " allowed · " +
+            (ext.revoked_hosts || []).length +
+            " blocked"
+    );
+    const parts = [ext.has_background && "Background", ext.has_action && "Toolbar button", ext.has_sidebar && "Sidebar"];
+    fact("Runs", parts.filter(Boolean).join(" · "));
+    fact("Updates", updateStatus(ext));
+    details.append(facts);
+    const badges = supportBadges(ext);
+    if (badges.length) {
+        const list = element("p", undefined, "nerd-badges");
+        list.append(...badges);
+        details.append(list);
+    }
+    return details;
+}
+
 function installedEntry(ext) {
     const entry = element("article", undefined, "entry");
     entry.dataset.extension = ext.extension_id;
@@ -361,6 +471,7 @@ function installedEntry(ext) {
         entry.classList.add("has-update");
         entry.append(element("p", "Version " + ext.update_version + " is available", "update-available"));
     }
+    entry.append(nerdDetails(ext));
 
     const access = element("details");
     const summary = element("summary", "Site access");
@@ -485,6 +596,7 @@ function renderInstalled(data) {
     );
     installed.replaceChildren();
     extensions = data.extensions || [];
+    if (data.support_matrix) supportMatrix = data.support_matrix;
     if (data.extensions_enabled === false) {
         installed.append(element("p", "Extension execution is turned off for this session.", "description"));
     }
@@ -702,7 +814,9 @@ const completionMessages = {
 
 document.addEventListener("WebUIMessage", event => {
     const { name, data } = event.detail;
-    if (name === "extensionIcon") {
+    if (name === "nerdModeChanged") {
+        setNerdMode(data);
+    } else if (name === "extensionIcon") {
         receivedIcon(data);
     } else if (name === "installedExtensions") {
         if (!Array.isArray(data.extensions)) {

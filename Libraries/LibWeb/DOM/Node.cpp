@@ -2697,9 +2697,9 @@ void Node::inserted()
     //     so by the time we get here, our parent (or host, for shadow roots) has already had
     //     its connected flag updated, and we can just inherit from it.
     if (auto* shadow_root = as_if<ShadowRoot>(*this))
-        m_is_connected = shadow_root->host() && shadow_root->host()->is_connected();
+        set_is_connected(shadow_root->host() && shadow_root->host()->is_connected());
     else if (parent())
-        m_is_connected = parent()->is_connected();
+        set_is_connected(parent()->is_connected());
 
     if (is_connected())
         document().page().keyboard_scroll_dom_tree_changed(*this);
@@ -2764,7 +2764,7 @@ void Node::removed_from(IsSubtreeRoot, Node* old_parent, Node&)
             CSS::Invalidation::invalidate_style_after_text_change_under(*parent);
     }
 
-    m_is_connected = false;
+    set_is_connected(false);
     m_in_editable_subtree = false;
 
     // The nodes of a shadow tree count the versions of their tree on the document while they are connected, and on
@@ -2782,6 +2782,14 @@ void Node::removed_from(IsSubtreeRoot, Node* old_parent, Node&)
         document.set_focused_area(nullptr);
         HTML::relevant_window(document).navigation()->set_focus_changed_during_ongoing_navigation(false);
     }
+}
+
+void Node::did_change_connectedness()
+{
+    // NB: A node connects to, and disconnects from, the tree of its node document: adoption happens while it is
+    //     disconnected.
+    if (!is_document())
+        document().did_change_node_connectedness({}, *this, m_is_connected);
 }
 
 // https://dom.spec.whatwg.org/#concept-node-move-ext

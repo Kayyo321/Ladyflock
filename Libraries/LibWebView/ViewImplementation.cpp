@@ -30,6 +30,7 @@
 #include <LibWebCommon/WebDriver/Input.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/ConnectionDetailsDemand.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportReview.h>
@@ -177,6 +178,8 @@ ViewImplementation::~ViewImplementation()
     // Leave the views before the permission manager hears: a one-time grant that ends with this view has it revoke
     // location in every view that shows the site, and this one is on its way out.
     all_views().remove(m_view_id);
+    if (wants_nerd_stats(NerdStatsDemand::Navigation))
+        update_connection_details_demand();
     session().permission_manager->remove_view(view_id());
     if (m_top_level_traversable) {
         m_top_level_traversable->clear_ongoing_navigation();
@@ -412,6 +415,10 @@ void ViewImplementation::did_change_ongoing_navigation(Badge<CanonicalNavigable>
 
 void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
 {
+    // NB: A commit that keeps the document, as a same-document navigation does, keeps its Nerd Mode samples too.
+    clear_nerd_stats();
+    if (m_compositor_frame_stats_collection.has_value())
+        update_compositor_frame_stats_collection();
     m_page_translation->did_change_active_document();
     // A prompt the document that asked has left behind goes unanswered: the user ignored it.
     ignore_pending_permission_prompts();
@@ -1319,6 +1326,171 @@ void ViewImplementation::set_frame_rate_capped(bool capped)
     traversable().for_each_hosting_page([&](WebContentPage& page) {
         page.async_set_frame_rate_capped(m_frame_rate_capped);
     });
+}
+
+template<typename Stats>
+Optional<ViewImplementation::NerdStatsSample<Stats>> ViewImplementation::current_nerd_stats_sample(Optional<NerdStatsSample<Stats>> const& kept) const
+{
+    // NB: A sample is only kept while it describes the active document, so one that a navigation left behind is gone.
+    if (!kept.has_value() || !has_traversable() || kept->source.document_id != traversable().active_document().id())
+        return {};
+    return kept;
+}
+
+void ViewImplementation::set_nerd_stats_demand(NerdStatsDemand demand, u64 generation)
+{
+    if (demand == NerdStatsDemand::None)
+        generation = 0;
+    if (m_nerd_stats_demand == demand && m_nerd_stats_generation == generation)
+        return;
+    static constexpr auto renderer_kinds = NerdStatsDemand::Renderer | NerdStatsDemand::Navigation;
+    auto renderer_demand = [&] { return m_nerd_stats_demand & renderer_kinds; };
+    auto previous_renderer_demand = renderer_demand();
+    auto wanted_navigation_stats = wants_nerd_stats(NerdStatsDemand::Navigation);
+    m_nerd_stats_demand = demand;
+    m_nerd_stats_generation = generation;
+    // NB: Blocked requests that repeated a listed host and kind were counted without being reported.
+    if (!wanted_navigation_stats && wants_nerd_stats(NerdStatsDemand::Navigation) && m_blocked_request_count > 0)
+        notify_content_blocking_changed();
+
+    // NB: A sample of the old collection that is still in flight is dropped by its generation. What the view kept for its
+    //     current document is still true, so it goes on under the new generation for the kinds the UI still wants, and
+    //     reaches a surface that just started watching. The rest is let go.
+    auto carry_over = [&](auto& kept, NerdStatsDemand kind, auto& callback) {
+        auto current = current_nerd_stats_sample(kept);
+        if (!current.has_value() || !wants_nerd_stats(kind)) {
+            kept.clear();
+            return;
+        }
+        current->source.generation = generation;
+        kept = current;
+        if (callback)
+            callback(kept->source, kept->stats);
+    };
+    carry_over(m_navigation_stats, NerdStatsDemand::Navigation, on_navigation_stats);
+    carry_over(m_renderer_nerd_stats, NerdStatsDemand::Renderer, on_renderer_nerd_stats);
+    carry_over(m_compositor_frame_stats, NerdStatsDemand::Compositor, on_compositor_frame_stats);
+    update_compositor_frame_stats_collection();
+    update_connection_details_demand();
+
+    if (!has_traversable())
+        return;
+    // NB: A renderer that was not collecting has nothing to stop, so a change that leaves it off sends nothing. One that
+    //     goes on collecting hears of the new generation.
+    if (previous_renderer_demand == NerdStatsDemand::None && renderer_demand() == NerdStatsDemand::None)
+        return;
+    traversable().for_each_hosting_page([&](WebContentPage& page) {
+        page.async_set_nerd_stats_enabled(renderer_demand(), m_nerd_stats_generation);
+    });
+}
+
+void ViewImplementation::update_compositor_frame_stats_collection()
+{
+    static u64 s_next_compositor_frame_stats_collection_id { 1 };
+
+    auto previous_collection = m_compositor_frame_stats_collection;
+    m_compositor_frame_stats_collection.clear();
+    auto display_page = has_traversable() ? traversable().display_page() : nullptr;
+    if (wants_nerd_stats(NerdStatsDemand::Compositor) && display_page && display_page->is_open()) {
+        // NB: Every collection starts from nothing under an id of its own, so a summary of an earlier collection, or of
+        //     an earlier document's frames, that is still on its way is dropped.
+        m_compositor_frame_stats_collection = CompositorFrameStatsCollection {
+            .context_id = display_page->compositor_context_id(),
+            .id = s_next_compositor_frame_stats_collection_id++,
+        };
+        Application::the().update_compositor_frame_stats_collection(m_compositor_frame_stats_collection->context_id, m_compositor_frame_stats_collection->id);
+    }
+    if (previous_collection.has_value() && (!m_compositor_frame_stats_collection.has_value() || previous_collection->context_id != m_compositor_frame_stats_collection->context_id))
+        Application::the().update_compositor_frame_stats_collection(previous_collection->context_id, {});
+}
+
+void ViewImplementation::restart_compositor_frame_stats_after_compositor_reconnect(Badge<WebContentClient>)
+{
+    if (m_compositor_frame_stats_collection.has_value())
+        update_compositor_frame_stats_collection();
+}
+
+void ViewImplementation::did_update_compositor_frame_stats(Badge<CompositorPresentationClient>, Web::CompositorContextId context_id, u64 collection_id, Compositing::CompositorFrameStats stats)
+{
+    if (!m_compositor_frame_stats_collection.has_value() || m_compositor_frame_stats_collection->context_id != context_id || m_compositor_frame_stats_collection->id != collection_id)
+        return;
+    auto source = current_nerd_stats_source();
+    if (!source.has_value())
+        return;
+    did_receive_compositor_frame_stats(*source, stats);
+}
+
+Optional<NerdStatsSource> ViewImplementation::current_nerd_stats_source() const
+{
+    if (m_nerd_stats_generation == 0 || !has_traversable())
+        return {};
+    auto& traversable = this->traversable();
+    return NerdStatsSource {
+        .navigable_id = traversable.id(),
+        .document_id = traversable.active_document().id(),
+        .generation = m_nerd_stats_generation,
+    };
+}
+
+bool ViewImplementation::accepts_nerd_stats(NerdStatsSource const& source, NerdStatsDemand kind) const
+{
+    if (!wants_nerd_stats(kind) || !has_traversable())
+        return false;
+    auto& traversable = this->traversable();
+    if (source.navigable_id != traversable.id())
+        return false;
+    return nerd_stats_sample_is_current(source, m_nerd_stats_generation, traversable.active_document().id());
+}
+
+void ViewImplementation::did_receive_navigation_stats(NerdStatsSource const& source, TabNavigationStats stats)
+{
+    if (!accepts_nerd_stats(source, NerdStatsDemand::Navigation))
+        return;
+    m_navigation_stats = NerdStatsSample<TabNavigationStats> { source, move(stats) };
+    if (on_navigation_stats)
+        on_navigation_stats(m_navigation_stats->source, m_navigation_stats->stats);
+}
+
+void ViewImplementation::did_receive_renderer_nerd_stats(NerdStatsSource const& source, RendererNerdStats stats)
+{
+    if (!accepts_nerd_stats(source, NerdStatsDemand::Renderer))
+        return;
+    m_renderer_nerd_stats = NerdStatsSample<RendererNerdStats> { source, move(stats) };
+    if (on_renderer_nerd_stats)
+        on_renderer_nerd_stats(m_renderer_nerd_stats->source, m_renderer_nerd_stats->stats);
+}
+
+void ViewImplementation::did_receive_compositor_frame_stats(NerdStatsSource const& source, Compositing::CompositorFrameStats stats)
+{
+    if (!accepts_nerd_stats(source, NerdStatsDemand::Compositor))
+        return;
+    m_compositor_frame_stats = NerdStatsSample<Compositing::CompositorFrameStats> { source, stats };
+    if (on_compositor_frame_stats)
+        on_compositor_frame_stats(m_compositor_frame_stats->source, m_compositor_frame_stats->stats);
+}
+
+void ViewImplementation::clear_nerd_stats()
+{
+    m_navigation_stats.clear();
+    m_renderer_nerd_stats.clear();
+    m_compositor_frame_stats.clear();
+    if (m_nerd_stats_generation != 0 && on_nerd_stats_cleared)
+        on_nerd_stats_cleared();
+}
+
+Optional<ViewImplementation::NerdStatsSample<TabNavigationStats>> ViewImplementation::latest_navigation_stats() const
+{
+    return current_nerd_stats_sample(m_navigation_stats);
+}
+
+Optional<ViewImplementation::NerdStatsSample<RendererNerdStats>> ViewImplementation::latest_renderer_nerd_stats() const
+{
+    return current_nerd_stats_sample(m_renderer_nerd_stats);
+}
+
+Optional<ViewImplementation::NerdStatsSample<Compositing::CompositorFrameStats>> ViewImplementation::latest_compositor_frame_stats() const
+{
+    return current_nerd_stats_sample(m_compositor_frame_stats);
 }
 
 void ViewImplementation::update_compositor_display_metadata(WebContentPage& page)
@@ -3457,14 +3629,28 @@ static StringView known_blocked_resource_kind(StringView kind)
 void ViewImplementation::did_block_resource(Badge<WebContentPage>, URL::URL const& url, StringView kind)
 {
     Application::privacy_activity().record_capture_event(*this, url, PrivacyActivity::CaptureEventKind::Blocked);
-    if (m_blocked_resources.size() >= MAX_BLOCKED_RESOURCES)
+
+    // NB: Every blocked request is counted, before the list drops repeats and stops growing. Only Nerd Mode shows the
+    //     count, so a request that changes nothing else is reported only while it collects navigation statistics.
+    if (m_blocked_request_count < NumericLimits<u32>::max())
+        ++m_blocked_request_count;
+    auto report_count_only = [&] {
+        if (wants_nerd_stats(NerdStatsDemand::Navigation))
+            notify_content_blocking_changed();
+    };
+
+    if (m_blocked_resources.size() >= MAX_BLOCKED_RESOURCES) {
+        report_count_only();
         return;
+    }
 
     auto host = MUST(String::from_utf8(url.serialized_host()));
     auto resource_kind = known_blocked_resource_kind(kind);
     auto is_listed = any_of(m_blocked_resources, [&](auto const& resource) { return resource.host == host && resource.kind == resource_kind; });
-    if (host.is_empty() || is_listed)
+    if (host.is_empty() || is_listed) {
+        report_count_only();
         return;
+    }
 
     m_blocked_resources.append({ move(host), MUST(String::from_utf8(resource_kind)) });
     notify_content_blocking_changed();
@@ -3473,6 +3659,7 @@ void ViewImplementation::did_block_resource(Badge<WebContentPage>, URL::URL cons
 void ViewImplementation::reset_blocked_resources()
 {
     m_blocked_resources.clear();
+    m_blocked_request_count = 0;
     notify_content_blocking_changed();
 }
 
@@ -3486,6 +3673,7 @@ ContentBlockingSnapshot ViewImplementation::content_blocking_snapshot() const
 {
     ContentBlockingSnapshot snapshot;
     snapshot.blocked_resources = m_blocked_resources;
+    snapshot.blocked_request_count = m_blocked_request_count;
 
     if (m_crash_state.has_value() || !traversable().active_document().host())
         return snapshot;
@@ -4435,6 +4623,8 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
         page.async_set_screen_shows_high_dynamic_range(true);
     if (m_frame_rate_capped)
         page.async_set_frame_rate_capped(true);
+    if (auto demand = m_nerd_stats_demand & (NerdStatsDemand::Renderer | NerdStatsDemand::Navigation); demand != NerdStatsDemand::None)
+        page.async_set_nerd_stats_enabled(demand, m_nerd_stats_generation);
     page.async_set_has_focus(traversable().has_system_focus());
     if (auto focused_navigable_id = traversable().focused_navigable_id(); focused_navigable_id.has_value())
         page.async_set_focused_navigable(*focused_navigable_id);
@@ -4551,6 +4741,9 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
     Application::the().update_compositor_context_visibility(compositor_context_id, traversable().system_visibility_state());
     Application::the().update_compositor_context_presents_from_cpu_memory(compositor_context_id, m_presents_from_cpu_memory);
     page.async_update_visibility_state(traversable().id(), traversable().system_visibility_state());
+    // The compositor's frame summary is of the context that shows the tab.
+    if (wants_nerd_stats(NerdStatsDemand::Compositor))
+        update_compositor_frame_stats_collection();
 
     // An assistive technology's interest is per-page state in WebContent, and a cross-site navigation moves the display
     // page to another process. So ask the new page for its tree too, or the assistive technology keeps the outgoing

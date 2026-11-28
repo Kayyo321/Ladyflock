@@ -466,3 +466,45 @@ TEST_CASE(previous_searches_never_become_automatic_completions)
     EXPECT(!suggestions[0].can_be_automatically_selected);
     EXPECT(!suggestions[0].can_be_inline_completed);
 }
+
+TEST_CASE(history_rows_carry_their_visits_and_decayed_score)
+{
+    auto suggestions = rank("example.com/man"sv, { entry("https://example.com/manual"sv, "Manual"sv, 12, 30) });
+
+    EXPECT_EQ(suggestions.size(), 1u);
+    EXPECT_EQ(suggestions[0].history_visit_count, 12);
+    VERIFY(suggestions[0].history_decayed_visit_score.has_value());
+    // NB: Thirty days is one half-life of the visit score.
+    EXPECT_APPROXIMATE(*suggestions[0].history_decayed_visit_score, 6.0);
+}
+
+TEST_CASE(an_origin_made_from_its_pages_has_no_history_figures)
+{
+    auto suggestions = rank("exa"sv, {
+                                         entry("https://example.com/one"sv, "One"sv, 4, 0, 1),
+                                         entry("https://example.com/two"sv, "Two"sv, 5, 0, 1),
+                                     });
+
+    auto origin = suggestions.find_if([](auto const& suggestion) { return suggestion.text == "https://example.com/"sv; });
+    VERIFY(origin != suggestions.end());
+    EXPECT(!origin->history_visit_count.has_value());
+    EXPECT(!origin->history_decayed_visit_score.has_value());
+
+    auto page = suggestions.find_if([](auto const& suggestion) { return suggestion.text == "https://example.com/two"sv; });
+    VERIFY(page != suggestions.end());
+    EXPECT_EQ(page->history_visit_count, 5);
+}
+
+TEST_CASE(an_origin_in_the_history_shows_its_own_figures_rather_than_its_pages_sum)
+{
+    auto suggestions = rank("exa"sv, {
+                                         entry("https://example.com/"sv, "Example"sv, 3),
+                                         entry("https://example.com/page"sv, "Page"sv, 40),
+                                     });
+
+    auto origin = suggestions.find_if([](auto const& suggestion) { return suggestion.text == "https://example.com/"sv; });
+    VERIFY(origin != suggestions.end());
+    EXPECT_EQ(origin->history_visit_count, 3);
+    VERIFY(origin->history_decayed_visit_score.has_value());
+    EXPECT_APPROXIMATE(*origin->history_decayed_visit_score, 3.0);
+}

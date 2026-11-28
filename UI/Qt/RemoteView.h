@@ -98,6 +98,7 @@ public:
             return;
         m_published_system_visibility_state = visibility_state;
         HubConnection::the().async_view_set_system_visibility_state(view_id(), move(visibility_state));
+        did_publish_system_visibility_state();
     }
     Optional<Web::HTML::VisibilityState> published_system_visibility_state() const { return m_published_system_visibility_state; }
     void set_pinned(bool pinned) { HubConnection::the().async_view_set_pinned(view_id(), pinned); }
@@ -208,6 +209,8 @@ public:
     InputMethodState const& input_method_state() const { return m_state.input_method_state; }
     Web::HTML::MuteState page_mute_state() const { return m_state.page_mute_state; }
     String const& identity_id() const { return m_state.identity_id; }
+    String const& identity_name() const { return m_state.identity_name; }
+    bool persists_history() const { return m_state.persists_history; }
     void toggle_page_mute_state() { HubConnection::the().async_view_toggle_page_mute_state(view_id()); }
     bool tab_indicator_visible(WebView::TabIndicator indicator) const
     {
@@ -292,6 +295,23 @@ public:
     // The page that presented the backing stores that the view holds.
     u64 backing_stores_page_id() const { return m_backing_stores_page_id; }
 
+    // Nerd Mode (NerdMode.md §4). The surfaces showing this view's figures say what they want: Navigation, Renderer and
+    // Compositor, and only while they show the view, so both panes of a visible split view ask. Each change starts a
+    // collection under a generation minted here, which drops what was kept and whatever is still on its way.
+    WebView::NerdStatsDemand nerd_stats_demand() const { return m_nerd_stats_demand; }
+    void set_nerd_stats_demand(WebView::NerdStatsDemand);
+    void did_receive_navigation_stats(WebView::NerdStatsSource const&, WebView::TabNavigationStats);
+    void did_receive_renderer_nerd_stats(WebView::NerdStatsSource const&, WebView::RendererNerdStats);
+    void did_receive_compositor_frame_stats(WebView::NerdStatsSource const&, Compositing::CompositorFrameStats);
+    // Drops what was kept, as when the Hub says the active document was replaced, the page crashes or the tab is
+    // discarded.
+    void clear_nerd_stats();
+    Optional<WebView::TabNavigationStats> const& navigation_stats() const { return m_navigation_stats; }
+    Optional<WebView::RendererNerdStats> const& renderer_nerd_stats() const { return m_renderer_nerd_stats; }
+    // When the renderer figures arrived, so a surface can tell they are old.
+    Optional<MonotonicTime> renderer_nerd_stats_received_at() const { return m_renderer_nerd_stats_received_at; }
+    Optional<Compositing::CompositorFrameStats> const& compositor_frame_stats() const { return m_compositor_frame_stats; }
+
 protected:
     virtual void show_context_menu(Menu&, Gfx::IntPoint) { }
     virtual void did_accept_presented_backing_store(i32, Gfx::IntRect) { }
@@ -307,8 +327,19 @@ protected:
     static Gfx::IntRect rect_fitting_frame(Gfx::IntSize frame_size, Gfx::IntSize target_size) { return Hub::View::rect_fitting_frame(frame_size, target_size); }
 
 private:
+    // Nerd Mode collects the figures of visible pages only, so it follows what the window publishes.
+    void did_publish_system_visibility_state();
     Optional<Web::HTML::VisibilityState> m_published_system_visibility_state;
     virtual void bookmarks_changed() override { update_bookmark_action(); }
+
+    bool accepts_nerd_stats(WebView::NerdStatsSource const&, WebView::NerdStatsDemand kind);
+    WebView::NerdStatsDemand m_nerd_stats_demand { WebView::NerdStatsDemand::None };
+    u64 m_nerd_stats_generation { 0 };
+    Optional<Web::HTML::CrossProcessId> m_nerd_stats_document_id;
+    Optional<WebView::TabNavigationStats> m_navigation_stats;
+    Optional<WebView::RendererNerdStats> m_renderer_nerd_stats;
+    Optional<MonotonicTime> m_renderer_nerd_stats_received_at;
+    Optional<Compositing::CompositorFrameStats> m_compositor_frame_stats;
 
     void update_view_actions();
     void create_translation_actions();
@@ -376,6 +407,12 @@ public:
     decltype(Hub::View::on_ready_to_paint) on_ready_to_paint;
     decltype(Hub::View::on_performance_stats) on_performance_stats;
     decltype(Hub::View::on_compositor_layers_change) on_compositor_layers_change;
+    // A Nerd Mode sample of the view's current collection arrived, and is kept.
+    decltype(Hub::View::on_navigation_stats) on_navigation_stats;
+    decltype(Hub::View::on_renderer_nerd_stats) on_renderer_nerd_stats;
+    decltype(Hub::View::on_compositor_frame_stats) on_compositor_frame_stats;
+    // What was kept was dropped.
+    Function<void()> on_nerd_stats_cleared;
     Function<void(Web::HTML::ActivateTab, Web::HTML::WebViewHints, u64 view_id)> on_open_new_view;
     // Opens a link from the page beside it, as the other side of a split view. Only a tab's view can.
     Function<void(URL::URL const&, Optional<Web::HTML::PreparedNavigationDescriptor> const&)> on_open_in_split_view;

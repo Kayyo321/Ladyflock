@@ -4,6 +4,9 @@
  *
  * #8 Downloads (downloads)
  * Scoped to caller's session/identity; exposes basename and progress only (omits local path).
+ *
+ * In Nerd Mode an active download also shows its transfer: "4 conns · 3.2 MiB/s · Range", where Range means the server
+ * answers range requests, which lets the download resume and split into segments.
  */
 
 import { icon, ring } from "../icons.js";
@@ -35,6 +38,45 @@ const STATUS_GLYPH = {
     "canceled": "minus",
     "failed": "close",
 };
+
+// The Nerd Mode line of an active download, or null.
+function nerdLine(dl) {
+    const n = dl.nerd;
+    if (!n || !isActive(dl))
+        return null;
+    const parts = [];
+    const spoken = [];
+    if (n.connectionCount > 0) {
+        parts.push(`${n.connectionCount} ${n.connectionCount === 1 ? "conn" : "conns"}`);
+        spoken.push(`${n.connectionCount} ${n.connectionCount === 1 ? "connection" : "connections"}`);
+    }
+    if (dl.status === "in-progress" && typeof dl.bytesPerSecond === "number") {
+        parts.push(`${formatBytes(dl.bytesPerSecond)}/s`);
+        spoken.push(`${formatBytes(dl.bytesPerSecond)} a second`);
+    }
+    if (n.supportsRanges) {
+        parts.push(n.segmentCount > 1 ? `Range ×${n.segmentCount}` : "Range");
+        spoken.push(n.segmentCount > 1 ? `ranged, in ${n.segmentCount} segments` : "ranged");
+    }
+    if (n.isWaitingToRetry) {
+        parts.push("retrying");
+        spoken.push("waiting to retry");
+    }
+    if (!parts.length)
+        return null;
+    return { text: parts.join(" · "), label: spoken.join(", ") };
+}
+
+function nerdLineElement(dl) {
+    const line = nerdLine(dl);
+    if (!line)
+        return null;
+    const span = document.createElement("span");
+    span.className = "dl-nerd dash-nerd dash-truncate";
+    span.textContent = line.text;
+    span.title = line.label;
+    return span;
+}
 
 function isActive(dl) {
     return dl.status === "in-progress" || dl.status === "paused";
@@ -185,10 +227,13 @@ export function mount(root, api) {
             else
                 parts.push(sizeText(dl));
         }
-        if (dl.status === "in-progress" && typeof dl.bytesPerSecond === "number" && dl.bytesPerSecond > 0 && tier !== "compact")
+        const nerd = api.nerdMode && tier !== "compact" ? nerdLineElement(dl) : null;
+        if (!nerd && dl.status === "in-progress" && typeof dl.bytesPerSecond === "number" && dl.bytesPerSecond > 0 && tier !== "compact")
             parts.push(`${formatBytes(dl.bytesPerSecond)}/s`);
         sub.textContent = parts.join(" · ");
         text.append(name, sub);
+        if (nerd)
+            text.append(nerd);
 
         const actions = document.createElement("div");
         actions.className = "dl-hero-actions";
@@ -263,7 +308,11 @@ export function mount(root, api) {
                     ? formatBytes(typeof dl.totalSize === "number" ? dl.totalSize : dl.downloadedSize)
                     : STATUS_TEXT[dl.status] || dl.status;
 
-            li.append(mark, name, sub);
+            li.append(mark, name);
+            const nerd = api.nerdMode && tier === "expanded" ? nerdLineElement(dl) : null;
+            if (nerd)
+                li.append(nerd);
+            li.append(sub);
             const buttons = actionButtons(dl);
             if (buttons.length) {
                 const actions = document.createElement("span");
@@ -281,6 +330,7 @@ export function mount(root, api) {
     }
 
     const offDl = api.onEvent("downloadsChanged", () => load());
+    const offNerd = api.onNerdModeChange(() => load().catch(() => {}));
 
     load().catch(err => api.reportError(err.message));
 
@@ -291,6 +341,7 @@ export function mount(root, api) {
         },
         unmount() {
             offDl();
+            offNerd();
         },
     };
 }

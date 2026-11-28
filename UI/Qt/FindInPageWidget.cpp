@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <UI/Qt/Application.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/FindInPageWidget.h>
 #include <UI/Qt/Icon.h>
@@ -114,11 +115,13 @@ FindInPageWidget::FindInPageWidget(Tab* tab, WebContentView* content_view)
 
     m_previous_button = make_button("Previous match");
     connect(m_previous_button, &QPushButton::clicked, this, [this] {
+        did_send_find_request();
         m_content_view->find_in_page_previous_match();
     });
 
     m_next_button = make_button("Next match");
     connect(m_next_button, &QPushButton::clicked, this, [this] {
+        did_send_find_request();
         m_content_view->find_in_page_next_match();
     });
 
@@ -218,7 +221,15 @@ void FindInPageWidget::find_text_changed()
 
     auto case_sensitive = m_match_case->isChecked() ? CaseSensitivity::CaseSensitive : CaseSensitivity::CaseInsensitive;
     // Every match on the page is highlighted, with the current one standing out.
+    did_send_find_request();
     m_content_view->find_in_page(query, case_sensitive, true);
+}
+
+// NB: A reply carries nothing to match it to its request, so every request is timed, Nerd Mode or not, and each reply
+//     takes the oldest that waits.
+void FindInPageWidget::did_send_find_request()
+{
+    m_reply_latency.did_send(MonotonicTime::now());
 }
 
 void FindInPageWidget::keyPressEvent(QKeyEvent* event)
@@ -242,6 +253,7 @@ void FindInPageWidget::keyPressEvent(QKeyEvent* event)
 void FindInPageWidget::close_bar()
 {
     ++m_selected_text_request_id;
+    m_reply_latency.clear();
     m_content_view->find_in_page_end();
     setVisible(false);
     m_content_view->setFocus();
@@ -308,14 +320,35 @@ void FindInPageWidget::hideEvent(QHideEvent*)
 
 void FindInPageWidget::update_result_label(size_t current_match_index, Optional<size_t> const& total_match_count)
 {
-    if (total_match_count.has_value()) {
+    auto latency = m_reply_latency.did_reply(MonotonicTime::now());
+    auto nerd_mode = Application::settings().nerd_mode();
+    if (!nerd_mode)
+        latency.clear();
+
+    // In Nerd Mode the count uses tabular figures and keeps room for the latency's widest form, so the field does not
+    // shrink and grow with each reply.
+    auto label_font = m_result_label->font();
+    if (label_font.featureValue("tnum") != (nerd_mode ? 1u : 0u)) {
+        if (nerd_mode)
+            label_font.setFeature("tnum", 1);
+        else
+            label_font.unsetFeature("tnum");
+        m_result_label->setFont(label_font);
+    }
+
+    if (auto label_text = nerd_find_result_text(current_match_index, total_match_count, latency); label_text.has_value()) {
         set_has_no_matches(total_match_count.value() == 0);
 
-        auto label_text = "No matches"_string;
-        if (total_match_count.value() > 0)
-            label_text = MUST(String::formatted("{} of {}", current_match_index + 1, total_match_count.value()));
-
-        m_result_label->setText(qstring_from_ak_string(label_text));
+        if (nerd_mode) {
+            auto count = nerd_find_result_text(current_match_index, total_match_count, {});
+            QFontMetrics metrics(label_font);
+            m_result_label->setMinimumWidth(metrics.horizontalAdvance(qstring_from_ak_string(*count)) + metrics.horizontalAdvance(qstring_from_ak_string(MUST(String::from_utf8(nerd_find_latency_width_template())))));
+            m_result_label->setAlignment(Qt::AlignVCenter | Qt::AlignRight);
+        } else {
+            m_result_label->setMinimumWidth(0);
+            m_result_label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+        }
+        m_result_label->setText(qstring_from_ak_string(*label_text));
         m_result_label->setVisible(true);
     } else {
         set_has_no_matches(false);

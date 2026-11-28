@@ -34,6 +34,7 @@
 #endif
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/Motion.h>
+#include <UI/Qt/NerdTelemetry.h>
 #include <UI/Qt/PaneBar.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/Popover.h>
@@ -41,6 +42,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SuggestionProvider.h>
 #include <UI/Qt/SystemAppearance.h>
+#include <UI/Qt/TabNerdPresentation.h>
 #include <UI/Qt/Theme.h>
 
 #include <QAction>
@@ -54,6 +56,7 @@
 #include <QFileDialog>
 #include <QFont>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLocale>
@@ -66,6 +69,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QTimeEdit>
 #include <QTimer>
 #include <QToolButton>
@@ -105,6 +109,49 @@ static QIcon calendar_month_chevron_icon(QWidget const& widget, ChevronDirection
 }
 
 static constexpr int PRIVATE_SESSION_POPOVER_WIDTH = 320;
+
+// The address field sits at the top or the bottom of its window, so what hangs from the field or one of its buttons
+// opens toward the page: below an anchor in the upper half of the window, and above one in the lower half.
+static bool field_anchor_opens_upward(QWidget const& anchor)
+{
+    auto const* window = anchor.window();
+    if (!window || window->height() <= 0)
+        return false;
+    auto anchor_center_y = anchor.mapTo(window, anchor.rect().center()).y();
+    return anchor_center_y > window->height() / 2;
+}
+
+// NB: Below the anchor, move_popover_below() already turns upward where the screen has no room. Above it, a popover
+//     the screen has no room for hangs below instead, rather than covering its anchor.
+static void move_popover_toward_page(Popover& popover, QWidget& anchor, PopoverAlignment alignment)
+{
+    if (!field_anchor_opens_upward(anchor)) {
+        move_popover_below(popover, anchor, alignment);
+        return;
+    }
+    auto anchor_top = anchor.mapToGlobal(QPoint(0, 0)).y();
+    if (auto* screen = QGuiApplication::screenAt(anchor.mapToGlobal(anchor.rect().center())); screen && anchor_top - popover.height() < screen->availableGeometry().top()) {
+        move_popover_below(popover, anchor, alignment);
+        return;
+    }
+    move_popover_above(popover, anchor, alignment);
+}
+
+// A menu from a button in the field opens toward the page in the same way, and Qt keeps it on the screen.
+static void popup_menu_toward_page(QMenu& menu, QWidget& anchor)
+{
+    if (!field_anchor_opens_upward(anchor)) {
+        menu.popup(anchor.mapToGlobal(QPoint { 0, anchor.height() }));
+        return;
+    }
+    auto top = anchor.mapToGlobal(QPoint { 0, 0 });
+    auto menu_height = menu.sizeHint().height();
+    if (auto* screen = QGuiApplication::screenAt(top); screen && top.y() - menu_height < screen->availableGeometry().top()) {
+        menu.popup(anchor.mapToGlobal(QPoint { 0, anchor.height() }));
+        return;
+    }
+    menu.popup(top - QPoint { 0, menu_height });
+}
 
 // The page's zoom, with buttons to change it and a way back to the default.
 class ZoomPopover final : public Popover {
@@ -321,7 +368,10 @@ void Tab::initialize(Optional<u64> hub_view_id)
     m_javascript_dialog->on_open_change = [this] { update_split_view_side_state(); };
 
     // The window's toolbar holds the address field while it shows this tab.
-    m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_window->is_private()));
+    m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_window->is_private(), [this] {
+        // NB: Until the view tells the tab its identity, the tab suggests from no history at all.
+        return WebView::AutocompleteHistoryScope::for_identity(m_view->identity_id(), m_window->is_private(), m_view->persists_history());
+    }));
     m_location_edit->hide();
     m_location_edit->installEventFilter(this);
 
@@ -394,9 +444,52 @@ void Tab::initialize(Optional<u64> hub_view_id)
     m_translate_action = create_application_action(*m_location_edit, view().translate_action());
     m_location_edit->set_translate_action(m_translate_action);
 
+    // In Nerd Mode the field shows the page's response and load time, and asks for them only while this tab shows.
+    m_location_edit->nerd_inputs_provider = [this] {
+        AddressBarNerdInputs inputs;
+        if (!is_loaded())
+            return inputs;
+        auto const& view = this->view();
+        inputs.navigation = view.navigation_stats();
+        if (auto blocking = view.content_blocking_snapshot(); blocking.enabled())
+            inputs.blocked_request_count = blocking.blocked_request_count;
+        inputs.zoom_level = view.zoom_level();
+        inputs.device_pixel_ratio = view.device_pixel_ratio();
+        // NB: The suggestions come from the history of this tab's own identity, and from none while that is unknown or
+        //     keeps no history (SuggestionProvider), so their figures are always of the field's own scope when there are any.
+        inputs.history_is_in_scope = WebView::AutocompleteHistoryScope::for_identity(view.identity_id(), m_window->is_private(), view.persists_history()).has_history();
+        return inputs;
+    };
+    m_location_edit->set_nerd_interest(NerdTelemetry::the().register_tab_interest(*this, WebView::NerdStatsDemand::None));
+    QObject::connect(this, &Tab::navigation_stats_changed, m_location_edit, [this] { m_location_edit->nerd_stats_did_change(); });
+
     view().on_performance_stats = [this](WebView::TabPerformanceStats const& stats) {
+        // NB: A sample that was on its way as the collection stopped describes a time that is over.
+        if (!NerdTelemetry::tab_statistics_are_collected())
+            return;
         m_performance_stats = stats;
+        m_performance_stats_pid = view().web_content_pid();
         emit performance_stats_changed();
+        NerdTelemetry::tab_stats_did_change(*this);
+    };
+    // NB: The view's Nerd Mode callbacks hold one function each, so the tab owns them and surfaces watch its signals.
+    view().on_navigation_stats = [this](auto const&, auto const&) {
+        emit navigation_stats_changed();
+        NerdTelemetry::tab_stats_did_change(*this);
+    };
+    view().on_renderer_nerd_stats = [this](auto const&, auto const&) {
+        emit renderer_nerd_stats_changed();
+        NerdTelemetry::tab_stats_did_change(*this);
+    };
+    view().on_compositor_frame_stats = [this](auto const&, auto const&) {
+        emit compositor_frame_stats_changed();
+        NerdTelemetry::tab_stats_did_change(*this);
+    };
+    view().on_nerd_stats_cleared = [this] {
+        emit navigation_stats_changed();
+        emit renderer_nerd_stats_changed();
+        emit compositor_frame_stats_changed();
+        NerdTelemetry::tab_stats_did_change(*this);
     };
     view().on_compositor_layers_change = [this](Compositing::CompositorLayersDescription const& layers) {
         m_compositor_layers = layers;
@@ -471,6 +564,10 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_link_hover = [this](auto const& url) {
         m_hover_text = qstring_from_ak_string(url.to_byte_string());
+        m_hover_tags.clear();
+        // NB: The tags say only what the link and this page are, so they are the same in every browsing session.
+        if (Application::settings().nerd_mode())
+            m_hover_tags = tab_hover_link_tags(url, view().url(), Application::browser_options().privacy_strip_tracking_parameters);
         update_hover_label();
     };
 
@@ -495,10 +592,15 @@ void Tab::initialize(Optional<u64> hub_view_id)
 
     view().on_top_level_navigation_commit = [this] {
         m_window->toolbar().close_extension_popup(*this);
+        // NB: The new document may be in another process, which never hears of what the bar asked the last one.
+        if (m_find_in_page)
+            m_find_in_page->forget_pending_requests();
         m_is_waiting_for_response = false;
         m_suppress_javascript_dialogs_until_navigation = false;
         m_javascript_dialogs_shown_by_document = 0;
         m_javascript_dialogs_blocked_for_document = false;
+        if (m_site_settings_popover)
+            m_site_settings_popover->tab_did_commit_navigation();
     };
 
     view().on_browser_history_traversal_complete = [this] {
@@ -639,6 +741,12 @@ void Tab::initialize(Optional<u64> hub_view_id)
         m_suppress_javascript_dialogs_until_navigation = false;
         m_javascript_dialog->reset();
 
+        // NB: The sample and its child ID are of the process that is gone (NerdMode.md §4.1), and the find bar's
+        //     requests that were on their way will never be answered.
+        clear_performance_stats();
+        if (m_find_in_page)
+            m_find_in_page->forget_pending_requests();
+
         // Close pickers owned by the crashed renderer with their completion signals disconnected; they
         // must not reply to its replacement.
         if (m_color_picker_dialog) {
@@ -708,7 +816,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
         auto* popover = new PermissionPromptPopover(this, request);
         popover->update_chrome_style(palette());
         auto position = [this, popover] {
-            move_popover_below(*popover, site_settings_anchor(), PopoverAlignment::Leading);
+            move_popover_toward_page(*popover, site_settings_anchor(), PopoverAlignment::Leading);
         };
         popover->adjustSize();
         position();
@@ -736,6 +844,12 @@ void Tab::initialize(Optional<u64> hub_view_id)
     view().on_state_change = [this](Hub::ViewState const& previous_state) {
         if (previous_state.page_mute_state != view().page_mute_state())
             emit audio_state_changed(tab_index());
+        // NB: The tab moved to another renderer, which has neither the last one's figures nor its pending requests.
+        if (previous_state.web_content_pid != view().web_content_pid()) {
+            clear_performance_stats();
+            if (m_find_in_page)
+                m_find_in_page->forget_pending_requests();
+        }
     };
 
     view().on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
@@ -1196,6 +1310,39 @@ void Tab::create_tab_context_menu()
         swap_sides_action->setVisible(pair != nullptr);
         separate_tabs_action->setVisible(pair != nullptr);
     });
+
+    // Nerd Mode's entries (NerdMode.md §5.1C). A tab that has not loaded is described from what it shows meanwhile, so
+    // neither opening the menu nor choosing an entry loads it.
+    auto* nerd_separator = m_context_menu->addSeparator();
+    auto* inspect_process_action = m_context_menu->addAction("Inspect Process in &Task Manager");
+    QObject::connect(inspect_process_action, &QAction::triggered, this, [this]() {
+        auto child_id = exchange(m_inspect_process_child_id, {});
+        if (!child_id.has_value())
+            return;
+        // NB: The tab may have moved to another process, or been discarded, since the menu opened. The process it was
+        //     made for is then no longer this tab's, and the Task Manager opens without selecting it.
+        auto snapshot = NerdTelemetry::snapshot_for(*this);
+        if (!tab_nerd_process_link_is_current(snapshot, *child_id)) {
+            Application::the().show_process_manager();
+            return;
+        }
+        Application::the().show_process_in_task_manager(*child_id, *snapshot.scope);
+    });
+    auto* copy_diagnostics_action = m_context_menu->addAction("Copy Tab Dia&gnostics");
+    copy_diagnostics_action->setToolTip("Hold Shift to copy as JSON");
+    QObject::connect(copy_diagnostics_action, &QAction::triggered, this, [this]() {
+        auto snapshot = NerdTelemetry::snapshot_for(*this);
+        auto as_json = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
+        auto text = as_json ? nerd_tab_diagnostics_json(snapshot) : nerd_tab_diagnostics_text(snapshot);
+        QGuiApplication::clipboard()->setText(qstring_from_ak_string(text));
+    });
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, nerd_separator, inspect_process_action, copy_diagnostics_action]() {
+        auto state = tab_nerd_menu_state(NerdTelemetry::snapshot_for(*this), Application::settings().nerd_mode());
+        m_inspect_process_child_id = state.child_id;
+        nerd_separator->setVisible(state.shows_inspect_process || state.shows_copy_diagnostics);
+        inspect_process_action->setVisible(state.shows_inspect_process);
+        copy_diagnostics_action->setVisible(state.shows_copy_diagnostics);
+    });
 }
 
 // The window's toolbar can hold the address field while the tab goes away with the window.
@@ -1294,6 +1441,8 @@ void Tab::set_window(BrowserWindow& window)
     }
 
     m_window = &window;
+    // NB: What the new window's surfaces ask for of their tabs now applies to this one.
+    NerdTelemetry::schedule_demand_update();
     HubConnection::the().async_view_set_extension_window(view().view_id(), window.extension_window_id());
     recreate_location_edit_icons();
 
@@ -1385,6 +1534,17 @@ void Tab::location_edit_return_pressed(String input, Optional<URL::URL> fallback
         m_location_edit->set_url(view().displayed_url());
 
     view().setFocus();
+}
+
+void Tab::clear_performance_stats()
+{
+    auto const& stats = m_performance_stats;
+    if (m_performance_stats_pid == 0 && !stats.memory_bytes.has_value() && !stats.cpu_percent.has_value() && !stats.top_level_child_id.has_value() && stats.cpu_history.is_empty())
+        return;
+    m_performance_stats = {};
+    m_performance_stats_pid = 0;
+    emit performance_stats_changed();
+    NerdTelemetry::tab_stats_did_change(*this);
 }
 
 // A tab whose page crashed shows a warning in place of its favicon.
@@ -1586,7 +1746,12 @@ void Tab::update_hover_label()
     if (m_hover_text.isEmpty())
         return;
     m_hover_text_is_on_right = hover_text_belongs_on_right(m_view->mapFromGlobal(QCursor::pos()));
-    auto text = QFontMetrics(m_hover_label->font()).elidedText(m_hover_text, Qt::ElideRight, width() / 2 - 10);
+    QFontMetrics metrics(m_hover_label->font());
+    auto tags_text = qstring_from_ak_string(hover_link_tags_text(m_hover_tags));
+    // NB: The tags stay whole after the URL, which gives way to them, though never more than half of its room.
+    auto available_width = width() / 2 - 10;
+    auto url_width = m_hover_tags.is_empty() ? available_width : max(available_width - metrics.horizontalAdvance(tags_text), available_width / 2);
+    auto text = metrics.elidedText(m_hover_text, Qt::ElideRight, url_width);
 
     // NB: Where the view can stack the text above the page itself, it stays inside the window and costs the page
     //     nothing. A tooltip is a window of its own instead, which can stick out of the browser window.
@@ -1604,7 +1769,14 @@ void Tab::update_hover_label()
     }
 
     update_chrome_style();
-    m_hover_label->setText(text);
+    if (m_hover_tags.is_empty()) {
+        m_hover_label->setText(text);
+        m_hover_label->setAccessibleName({});
+    } else {
+        // NB: The URL comes from the page, so its tags are painted in their own colors rather than marked up as rich text.
+        m_hover_label->setPixmap(QPixmap::fromImage(render_hover_text(text, HoverTextFrame::LeftToLabel)));
+        m_hover_label->setAccessibleName(text + tags_text);
+    }
     // NB: The label adds room of its own around the text, so only its size hint is wide enough for the whole text.
     size = m_hover_label->sizeHint();
     position = { m_hover_text_is_on_right ? m_view->width() - size.width() : 0, m_view->height() - size.height() };
@@ -1617,6 +1789,7 @@ void Tab::update_hover_label()
 void Tab::hide_hover_label()
 {
     m_hover_text = {};
+    m_hover_tags.clear();
     if (m_hover_text_is_over_page) {
         m_view->hide_image_over_page();
         m_hover_text_is_over_page = false;
@@ -1636,13 +1809,20 @@ bool Tab::hover_text_belongs_on_right(QPoint pointer) const
 }
 
 // Paints the hover text the way the hover label's style sheet does. It sits in a bottom corner of the page, and only
-// its corner toward the page is rounded.
-QImage Tab::render_hover_text(QString const& text) const
+// its corner toward the page is rounded. Nerd Mode's tags follow the URL in the muted color, and an insecure link's in
+// the warning color, each kept legible on the label's surface.
+QImage Tab::render_hover_text(QString const& text, HoverTextFrame frame) const
 {
-    static constexpr int horizontal_padding = 4 + 1;
+    auto draws_frame = frame == HoverTextFrame::Drawn;
+    auto horizontal_padding = draws_frame ? 4 + 1 : 0;
+    auto vertical_padding = draws_frame ? HOVER_TEXT_VERTICAL_PADDING : 0;
 
     QFontMetrics metrics { m_hover_label->font() };
-    QSize size { metrics.horizontalAdvance(text) + 2 * horizontal_padding, metrics.height() + 2 * HOVER_TEXT_VERTICAL_PADDING };
+    auto tags_width = 0;
+    for (auto const& tag : m_hover_tags)
+        tags_width += metrics.horizontalAdvance(qstring_from_ak_string(MUST(String::formatted(" {}", tag.text))));
+    auto text_width = metrics.horizontalAdvance(text);
+    QSize size { text_width + tags_width + 2 * horizontal_padding, metrics.height() + 2 * vertical_padding };
     auto device_pixel_ratio = devicePixelRatioF();
     QImage image { size * device_pixel_ratio, QImage::Format_ARGB32_Premultiplied };
     image.setDevicePixelRatio(device_pixel_ratio);
@@ -1651,6 +1831,35 @@ QImage Tab::render_hover_text(QString const& text) const
     auto palette = Theme::chrome_palette(*this);
     QPainter painter { &image };
     painter.setRenderHint(QPainter::Antialiasing);
+    painter.setFont(m_hover_label->font());
+    if (!m_hover_tags.is_empty()) {
+        auto surface = ChromeStyle::chrome_surface(palette);
+        auto text_color = ChromeStyle::chrome_text(palette);
+        QRect text_rect { horizontal_padding, vertical_padding, text_width, metrics.height() };
+        if (draws_frame)
+            paint_hover_text_frame(painter, palette, size);
+        painter.setPen(text_color);
+        painter.drawText(text_rect, Qt::AlignLeft | Qt::AlignVCenter, text);
+        auto x = text_rect.right() + 1;
+        auto muted = nerd_muted_text_color(text_color, surface);
+        for (auto const& tag : m_hover_tags) {
+            auto tag_text = qstring_from_ak_string(MUST(String::formatted(" {}", tag.text)));
+            auto tag_width = metrics.horizontalAdvance(tag_text);
+            auto color = tag.is_warning ? nerd_pressure_color(WebView::PressureLevel::Warm, surface, NerdInk::Text).value_or(muted) : muted;
+            painter.setPen(color);
+            painter.drawText(QRect { x, vertical_padding, tag_width, metrics.height() }, Qt::AlignLeft | Qt::AlignVCenter, tag_text);
+            x += tag_width;
+        }
+        return image;
+    }
+    paint_hover_text_frame(painter, palette, size);
+    painter.setPen(ChromeStyle::chrome_text(palette));
+    painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
+    return image;
+}
+
+void Tab::paint_hover_text_frame(QPainter& painter, QPalette const& palette, QSize size) const
+{
     painter.setPen(ChromeStyle::chrome_border(palette));
     painter.setBrush(ChromeStyle::chrome_surface(palette));
     auto rect = QRectF { QPointF {}, size }.adjusted(0.5, 0.5, -0.5, -0.5);
@@ -1668,10 +1877,6 @@ QImage Tab::render_hover_text(QString const& text) const
     path.lineTo(rect.bottomRight());
     path.closeSubpath();
     painter.drawPath(path);
-    painter.setFont(m_hover_label->font());
-    painter.setPen(ChromeStyle::chrome_text(palette));
-    painter.drawText(QRect { QPoint {}, size }, Qt::AlignCenter, text);
-    return image;
 }
 
 bool Tab::event(QEvent* event)
@@ -1742,7 +1947,7 @@ void Tab::show_translation_menu()
         m_location_edit->follow_translation_menu(*m_translation_menu);
     }
     auto& button = m_location_edit->translate_button();
-    m_translation_menu->popup(button.mapToGlobal(QPoint { 0, button.height() }));
+    popup_menu_toward_page(*m_translation_menu, button);
 }
 
 void Tab::show_zoom_popover(QAction& zoom_level)
@@ -1762,9 +1967,9 @@ void Tab::show_zoom_popover(QAction& zoom_level)
     popover.setStyleSheet(ChromeStyle::zoom_popover_style_sheet(Theme::chrome_palette(*this)));
     popover.adjustSize();
     // The panel hangs from the address field, lined up with its right edge.
-    move_popover_below(popover, *m_location_edit);
+    move_popover_toward_page(popover, *m_location_edit, PopoverAlignment::Trailing);
     popover.show();
-    move_popover_below(popover, *m_location_edit);
+    move_popover_toward_page(popover, *m_location_edit, PopoverAlignment::Trailing);
 }
 
 void Tab::show_bookmark_popover()
@@ -1795,9 +2000,9 @@ void Tab::show_bookmark_popover()
     m_bookmark_popover->update_chrome_style(palette());
     m_bookmark_popover->set_bookmark(bookmark->id, just_added);
     auto& anchor = m_location_edit->trailing_action_button();
-    move_popover_below(*m_bookmark_popover, anchor);
+    move_popover_toward_page(*m_bookmark_popover, anchor, PopoverAlignment::Trailing);
     m_bookmark_popover->show();
-    move_popover_below(*m_bookmark_popover, anchor);
+    move_popover_toward_page(*m_bookmark_popover, anchor, PopoverAlignment::Trailing);
 }
 
 void Tab::close_popovers()
@@ -1856,6 +2061,12 @@ void Tab::show_site_settings_popover()
             view().reset_site_permissions(*m_site_settings_popover_origin);
             refresh_site_settings_popover();
         };
+        // NB: The Task Manager checks the tab's scope again, and that the process still runs, before it selects it.
+        m_site_settings_popover->on_open_task_manager = [this](u64 child_id) {
+            if (auto scope = NerdTelemetry::scope_of(*this); scope.has_value())
+                Application::the().show_process_in_task_manager(child_id, *scope);
+        };
+        m_site_settings_popover->bind_to_tab(*this);
     }
 
     m_site_settings_popover->update_chrome_style(palette());
@@ -1863,6 +2074,7 @@ void Tab::show_site_settings_popover()
         // NB: The popover no longer shows the site it was last opened for.
         m_site_settings_popover_origin = {};
         m_site_settings_popover->set_page_without_site(title(), explanation_for_page_without_site(url()), m_favicon);
+        m_site_settings_popover->set_technical_details(SiteSettingsPopover::technical_details_for(*this, Application::settings()));
     } else {
         m_site_settings_popover_origin = origin;
         m_site_settings_popover->set_site({
@@ -1872,11 +2084,12 @@ void Tab::show_site_settings_popover()
             .favicon = m_favicon,
             .content_blocking = view().content_blocking_snapshot(),
             .permissions = view().site_permission_rows(),
+            .technical = SiteSettingsPopover::technical_details_for(*this, Application::settings()),
         });
     }
-    move_popover_below(*m_site_settings_popover, site_settings_anchor(), PopoverAlignment::Leading);
+    move_popover_toward_page(*m_site_settings_popover, site_settings_anchor(), PopoverAlignment::Leading);
     m_site_settings_popover->show();
-    move_popover_below(*m_site_settings_popover, site_settings_anchor(), PopoverAlignment::Leading);
+    move_popover_toward_page(*m_site_settings_popover, site_settings_anchor(), PopoverAlignment::Leading);
     m_site_settings_popover->raise();
 }
 
@@ -1898,6 +2111,16 @@ void Tab::refresh_site_settings_popover()
         return;
     }
     m_site_settings_popover->set_permissions(view().site_permission_rows());
+}
+
+void Tab::show_site_settings_technical_details()
+{
+    // NB: A tab that has not loaded has no site settings, and nothing here may load one.
+    if (!is_loaded())
+        return;
+    show_site_settings_popover();
+    if (m_site_settings_popover)
+        m_site_settings_popover->show_technical_details();
 }
 
 void Tab::show_private_session_popover()

@@ -129,17 +129,11 @@ static QString update_description(Optional<String> const& version)
     return QObject::tr("Update available: version %1").arg(qstring_from_ak_string(*version));
 }
 
-// Qt shows a tooltip that looks like markup as rich text, so pass an extension's name as rich text that says exactly
-// what the name does. Escaping it alone would show "A & B" as "A &amp; B".
-static QString plain_text_tooltip(QString const& text)
-{
-    return Qt::convertFromPlainText(text, Qt::WhiteSpaceNormal);
-}
-
 static void setup_button(QToolButton& button, QString const& title)
 {
     button.setAccessibleName(title);
-    button.setToolTip(plain_text_tooltip(title));
+    // NB: PlainTextEventFilter shows every tooltip as plain text, so a name that looks like markup shows as written.
+    button.setToolTip(title);
     button.setAutoRaise(true);
     button.setFocusPolicy(Qt::StrongFocus);
     button.setIconSize({ TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE });
@@ -256,8 +250,10 @@ void ExtensionButtons::update_buttons()
             description.append(button->badge);
         if (auto update = update_description(item.update_version); !update.isEmpty()) {
             description.append(update);
-            button->setToolTip(plain_text_tooltip(QString("%1\n%2").arg(title, update)));
+            button->setToolTip(QString("%1\n%2").arg(title, update));
         }
+        if (m_nerd_mode)
+            button->setToolTip(nerd_tooltip_text(item));
         button->setAccessibleDescription(description.join(QStringLiteral(", ")));
         button->setProperty("extensionId", qstring_from_ak_string(item.id));
         button->package_icon = package_icon(item.icon);
@@ -274,9 +270,38 @@ void ExtensionButtons::update_buttons()
     menu_button->update_available = updates > 0;
     auto available = updates == 1 ? tr("1 extension update available") : tr("%1 extension updates available").arg(updates);
     menu_button->setAccessibleDescription(updates > 0 ? available : QString {});
-    menu_button->setToolTip(updates > 0 ? plain_text_tooltip(QString("%1\n%2").arg(tr("Extensions"), available)) : tr("Extensions"));
+    menu_button->setToolTip(updates > 0 ? QString("%1\n%2").arg(tr("Extensions"), available) : tr("Extensions"));
     menu_button->update();
     update_icons();
+}
+
+void ExtensionButtons::set_nerd_mode(bool enabled)
+{
+    if (m_nerd_mode == enabled)
+        return;
+    m_nerd_mode = enabled;
+    // NB: Every button's tooltip is set anew, the plain one included when Nerd Mode turns off.
+    update_buttons();
+}
+
+QString ExtensionButtons::nerd_tooltip_text(Hub::ExtensionItem const& item)
+{
+    QStringList lines { qstring_from_ak_string(item.title.is_empty() ? item.name : item.title) };
+    if (auto update = update_description(item.update_version); !update.isEmpty())
+        lines.append(update);
+    lines.append(tr("ID: %1").arg(qstring_from_ak_string(item.id)));
+    if (!item.version.is_empty())
+        lines.append(tr("Version: %1").arg(qstring_from_ak_string(item.version)));
+    lines.append(QStringLiteral("%1 · %2").arg(item.enabled ? tr("Enabled") : tr("Disabled"), item.pinned ? tr("Pinned") : tr("Not pinned")));
+    QStringList attached;
+    if (item.has_action)
+        attached.append(item.has_popup ? tr("Toolbar action (popup)") : tr("Toolbar action"));
+    if (item.has_sidebar)
+        attached.append(item.sidebar_url.has_value() ? tr("Sidebar (open)") : tr("Sidebar"));
+    if (item.has_options)
+        attached.append(tr("Options page"));
+    lines.append(attached.isEmpty() ? tr("No toolbar action, sidebar or options page") : attached.join(QStringLiteral(" · ")));
+    return lines.join('\n');
 }
 
 int ExtensionButtons::count_updates() const
@@ -388,7 +413,7 @@ void ExtensionButtons::open_menu()
         QStringList tooltip { full_name };
         if (auto update = update_description(item.update_version); !update.isEmpty())
             tooltip.append(update);
-        actions->menuAction()->setToolTip(plain_text_tooltip(tooltip.join('\n')));
+        actions->menuAction()->setToolTip(m_nerd_mode ? nerd_tooltip_text(item) : tooltip.join('\n'));
         auto id = item.id;
         if (item.update_version.has_value()) {
             actions->addAction(tr("Update to Version %1...").arg(menu_label(qstring_from_ak_string(*item.update_version))), this, [this] { if (on_update) on_update(); });

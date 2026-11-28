@@ -87,6 +87,16 @@
                 font-size: 13px;
                 color: var(--secondary-text-color);
             }
+
+            /* Nerd Mode shows the policy as the browser installed it, and nothing of it otherwise. */
+            :root:not(.nerd-mode) .nerd-only {
+                display: none;
+            }
+
+            .raw-policy dd {
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-variant-numeric: tabular-nums;
+            }
         </style>
     </head>
     <body>
@@ -94,61 +104,82 @@
             <h1>Privacy</h1>
         </header>
 
-        <div class="card-title">This identity</div>
-        <div class="card">
-            <div class="card-body">
-                <dl id="identity"></dl>
-            </div>
-        </div>
-
-        <div class="card-title">Network</div>
-        <div class="card">
-            <div class="card-body">
-                <dl id="network"></dl>
-            </div>
-        </div>
-
-        <div class="card-title">Site controls</div>
-        <div class="card">
-            <div class="card-body">
-                <dl id="controls"></dl>
-            </div>
-        </div>
-
-        <div class="card-title">Tab capture</div>
-        <div class="card">
-            <div class="card-body">
-                <p class="note">
-                    A capture records the hosts that one tab of this identity contacts, and nothing else: no paths,
-                    queries, addresses, headers or bodies. It stays in memory, and ends by itself when its time is up,
-                    the tab closes, or the tab leaves this identity.
-                </p>
-                <div class="capture-controls">
-                    <label for="capture-tab">Tab</label>
-                    <select id="capture-tab"></select>
-                    <label for="capture-duration">for</label>
-                    <select id="capture-duration">
-                        <option value="60">1 minute</option>
-                        <option value="300">5 minutes</option>
-                        <option value="600">10 minutes</option>
-                    </select>
-                    <button id="capture-start" class="primary-button">Start capture</button>
-                    <button id="capture-stop" class="secondary-button" disabled>Stop</button>
-                    <span id="capture-state" class="description" role="status"></span>
+        <section id="identity-section" aria-labelledby="identity-title">
+            <div class="card-title" id="identity-title">This identity</div>
+            <div class="card">
+                <div class="card-body">
+                    <dl id="identity"></dl>
                 </div>
-                <table id="capture-entries" hidden>
-                    <thead>
-                        <tr>
-                            <th scope="col">Host</th>
-                            <th scope="col">Event</th>
-                            <th scope="col">When</th>
-                        </tr>
-                    </thead>
-                    <tbody></tbody>
-                </table>
-                <p id="capture-empty" class="empty" hidden>Nothing captured yet.</p>
             </div>
-        </div>
+        </section>
+
+        <section id="network-section" aria-labelledby="network-title">
+            <div class="card-title" id="network-title">Network</div>
+            <div class="card">
+                <div class="card-body">
+                    <dl id="network"></dl>
+                </div>
+            </div>
+        </section>
+
+        <section id="raw-policy-section" class="nerd-only" aria-labelledby="raw-policy-title">
+            <div class="card-title" id="raw-policy-title">Installed policy</div>
+            <div class="card">
+                <div class="card-body">
+                    <p class="note">
+                        The policy snapshot this identity's network process enforces, as the browser installed it. The
+                        route is named without its credentials.
+                    </p>
+                    <dl id="raw-policy" class="raw-policy"></dl>
+                </div>
+            </div>
+        </section>
+
+        <section id="controls-section" aria-labelledby="controls-title">
+            <div class="card-title" id="controls-title">Site controls</div>
+            <div class="card">
+                <div class="card-body">
+                    <dl id="controls"></dl>
+                </div>
+            </div>
+        </section>
+
+        <section id="capture-section" aria-labelledby="capture-title">
+            <div class="card-title" id="capture-title">Tab capture</div>
+            <div class="card">
+                <div class="card-body">
+                    <p class="note">
+                        A capture records the hosts that one tab of this identity contacts, and nothing else: no paths,
+                        queries, addresses, headers or bodies. It stays in memory, and ends by itself when its time is up,
+                        the tab closes, or the tab leaves this identity.
+                    </p>
+                    <div class="capture-controls">
+                        <label for="capture-tab">Tab</label>
+                        <select id="capture-tab"></select>
+                        <label for="capture-duration">for</label>
+                        <select id="capture-duration">
+                            <option value="60">1 minute</option>
+                            <option value="300">5 minutes</option>
+                            <option value="600">10 minutes</option>
+                        </select>
+                        <button id="capture-start" class="primary-button">Start capture</button>
+                        <button id="capture-stop" class="secondary-button" disabled>Stop</button>
+                        <span id="capture-state" class="description" role="status"></span>
+                    </div>
+                    <table id="capture-entries" hidden>
+                        <thead>
+                            <tr>
+                                <th scope="col">Host</th>
+                                <th scope="col">Event</th>
+                                <th scope="col">When</th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                    <p id="capture-empty" class="empty" hidden>Nothing captured yet.</p>
+                </div>
+            </div>
+        </section>
 
         <script>
             const identityElement = document.querySelector("#identity");
@@ -162,6 +193,10 @@
             const captureTable = document.querySelector("#capture-entries");
             const captureBody = captureTable.querySelector("tbody");
             const captureEmpty = document.querySelector("#capture-empty");
+            const rawPolicyElement = document.querySelector("#raw-policy");
+            const captureSection = document.querySelector("#capture-section");
+            const identitySection = document.querySelector("#identity-section");
+            const controlsSection = document.querySelector("#controls-section");
 
             let captureTimer = null;
 
@@ -185,7 +220,57 @@
                 rejected: "Unreadable, so the network is closed",
             };
 
+            // Nerd Mode moves the tab capture to the top of the page. moveBefore() keeps the focus and the open select
+            // of a control that moves; inserting would take them away.
+            function placeNode(parent, node, before) {
+                if (node.nextElementSibling === before) return;
+                if (parent.moveBefore) parent.moveBefore(node, before);
+                else parent.insertBefore(node, before);
+            }
+
+            function setNerdMode(enabled) {
+                document.documentElement.classList.toggle("nerd-mode", enabled);
+                if (enabled) {
+                    placeNode(document.body, captureSection, identitySection);
+                } else if (controlsSection.nextElementSibling !== captureSection) {
+                    placeNode(document.body, captureSection, controlsSection.nextElementSibling);
+                }
+            }
+
+            const yes = value => (value ? "yes" : "no");
+
+            function renderRawPolicy(status) {
+                const policy = status.network.policy;
+                if (!policy) {
+                    rawPolicyElement.replaceChildren();
+                    return;
+                }
+                fillList(rawPolicyElement, [
+                    ["Schema version", String(policy.schemaVersion)],
+                    ["Snapshot epoch", String(policy.snapshotEpoch)],
+                    ["Committed epoch", String(status.network.epoch)],
+                    ["Valid", yes(policy.isValid)],
+                    ["Consistent", yes(policy.consistent)],
+                    ["mode", policy.mode],
+                    ["route", status.network.route ?? "none"],
+                    ["cache_policy", policy.cachePolicy],
+                    ["dns_policy", policy.dnsPolicy],
+                    ["webrtc_policy", policy.webRTCPolicy],
+                    ["allow_background_services", yes(policy.backgroundServices)],
+                    ["allow_speculative_connections", yes(policy.speculativeConnections)],
+                    ["allow_websockets", yes(policy.webSockets)],
+                    ["allow_aia_fetches", yes(policy.aiaFetches)],
+                    ["Network egress", yes(policy.egress)],
+                    ["Direct egress", yes(policy.directEgress)],
+                    ["Mandatory route", yes(policy.mandatoryRoute)],
+                    ["Network revalidation", yes(policy.networkRevalidation)],
+                    ["Local DNS allowed", yes(status.network.localDNS)],
+                    ["WebRTC network allowed", yes(status.network.webRTC)],
+                ]);
+            }
+
             function renderStatus(status) {
+                renderRawPolicy(status);
                 fillList(identityElement, [
                     ["Name", status.identity.name || status.identity.id],
                     ["Kind", status.identity.kind],
@@ -235,7 +320,12 @@
 
                 // A capture that was already running when the page opened keeps the page up to date as well.
                 if (captureTimer === null) startPolling();
-                captureState.textContent = `Capturing, ${capture.secondsLeft} s left`;
+                // Nerd Mode also says how many entries the capture had no room for.
+                const dropped =
+                    document.documentElement.classList.contains("nerd-mode") && capture.dropped
+                        ? `, ${capture.dropped} dropped`
+                        : "";
+                captureState.textContent = `Capturing, ${capture.secondsLeft} s left${dropped}`;
                 stopButton.disabled = false;
                 for (const entry of capture.entries) {
                     const row = document.createElement("tr");
@@ -272,7 +362,9 @@
             tabSelect.addEventListener("change", () => ladybird.sendMessage("loadCapture", selectedTab()));
 
             document.addEventListener("WebUIMessage", event => {
-                if (event.detail.name === "loadStatus") {
+                if (event.detail.name === "nerdModeChanged") {
+                    setNerdMode(event.detail.data === true);
+                } else if (event.detail.name === "loadStatus") {
                     renderStatus(event.detail.data);
                     if (tabSelect.value) ladybird.sendMessage("loadCapture", selectedTab());
                 } else if (event.detail.name === "loadCapture") {

@@ -16,6 +16,7 @@
 #include <AK/RefPtr.h>
 #include <AK/StackInfo.h>
 #include <AK/String.h>
+#include <AK/Time.h>
 #include <AK/Types.h>
 #include <AK/Vector.h>
 #include <LibCore/Forward.h>
@@ -184,6 +185,26 @@ public:
 
     void enable_stats();
     void add_stats(AK::JsonObject&) const;
+
+    // What the heap knows of itself without enable_stats(), for a live readout such as Nerd Mode's. Reading it costs
+    // nothing beyond the copy: the heap keeps these as it collects and allocates either way.
+    struct Telemetry {
+        // What the last collection found alive. They describe that collection, not the cells allocated since.
+        size_t marked_cell_bytes { 0 };
+        size_t marked_external_bytes { 0 };
+        size_t allocated_bytes_since_last_collection { 0 };
+        // The allocation that crosses this, counted from the last collection, starts the next one.
+        size_t collection_threshold_bytes { 0 };
+        u64 total_allocated_bytes { 0 };
+        // The collections that ran, of either type. One deferred by DeferGC counts when it runs.
+        u64 collections { 0 };
+        // From the start of marking to the end of the collection, which leaves out the incremental sweep after it.
+        AK::Duration last_collection_pause;
+        // What was allocated since the last collection, per second of time since it ended. Absent before the first
+        // collection ended, or when no time has passed since.
+        Optional<double> allocation_bytes_per_second_since_last_collection;
+    };
+    Telemetry telemetry() const;
 
     // Per allocator: its blocks, its live cells and bytes, and per class the live cells and the edges to cells they
     // visit. Finishes any pending sweep first.
@@ -480,6 +501,9 @@ private:
     Optional<double> m_wanted_growth_factor;
     u64 m_total_allocated_bytes_at_last_collection { 0 };
     i64 m_last_collection_end_ns { 0 };
+    // For telemetry(): the collections that ran, and how long the last one paused the thread.
+    u64 m_collection_count { 0 };
+    i64 m_last_collection_pause_ns { 0 };
     i64 m_mark_duration_ns { 0 };
     i64 m_sweep_duration_ns { 0 };
 };

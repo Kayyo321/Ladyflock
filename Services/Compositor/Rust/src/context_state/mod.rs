@@ -648,7 +648,8 @@ impl ContextState {
             | ContextTimer::SurplusStoreRetirement
             | ContextTimer::HiddenStoreRetirement
             | ContextTimer::SpareTileEviction
-            | ContextTimer::TileRasterScratchSurfaceRelease => {}
+            | ContextTimer::TileRasterScratchSurfaceRelease
+            | ContextTimer::FrameStatsPublication => {}
         }
         false
     }

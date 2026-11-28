@@ -241,6 +241,11 @@ private:
     virtual void view_crash_overlay_state_change(u64 view_id, bool active) override;
     virtual void view_crash_report_saved(u64 view_id) override;
     virtual void view_performance_stats(u64 view_id, WebView::TabPerformanceStats stats) override;
+    virtual void view_navigation_stats(u64 view_id, WebView::NerdStatsSource source, WebView::TabNavigationStats stats) override;
+    virtual void view_renderer_nerd_stats(u64 view_id, WebView::NerdStatsSource source, WebView::RendererNerdStats stats) override;
+    virtual void view_compositor_frame_stats(u64 view_id, WebView::NerdStatsSource source, Compositing::CompositorFrameStats stats) override;
+    virtual void view_nerd_stats_cleared(u64 view_id) override;
+    virtual void app_browser_telemetry(WebView::BrowserTelemetrySnapshot snapshot) override;
     virtual void view_compositor_layers_change(u64 view_id, Compositing::CompositorLayersDescription layers) override;
     virtual void view_inspector_open_requested(u64 target_view_id, String panel, Optional<i64> node_id, u64 menu_generation) override;
     virtual void view_inspector_close_requested(u64 target_view_id) override;

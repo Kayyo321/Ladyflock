@@ -866,5 +866,42 @@ TEST_CASE(file_downloader)
         VERIFY(range_requests.size() >= 1);
     }
 
+    {
+        auto response_body = make_body(4 * KiB);
+        TestHttpServer server { response_body, RangeSupport::No };
+        (void)run_download(server, test_directory, "prune-private.bin"sv, {}, WebView::IsPrivate::Yes);
+
+        auto& downloader = WebView::Application::the().file_downloader();
+        auto count_of = [&](WebView::IsPrivate is_private) {
+            size_t count = 0;
+            for (auto const& download : downloader.downloads()) {
+                if (download.is_private == is_private && download.identity_id.is_empty())
+                    ++count;
+            }
+            return count;
+        };
+        auto default_count = count_of(WebView::IsPrivate::No);
+        VERIFY(default_count > 0);
+        VERIFY(count_of(WebView::IsPrivate::Yes) > 0);
+
+        // Both spellings of the default identity name the same owner, and a named identity's list has none of its downloads.
+        auto default_owner = WebView::FileDownloader::owner_for(WebView::IsPrivate::No, "default"sv);
+        VERIFY(default_owner.identity_id.is_empty());
+        VERIFY(WebView::FileDownloader::owner_for(WebView::IsPrivate::No, {}).identity_id.is_empty());
+        VERIFY(WebView::FileDownloader::owner_for(WebView::IsPrivate::Yes, "private"sv).identity_id.is_empty());
+        VERIFY(WebView::FileDownloader::owner_for(WebView::IsPrivate::No, "work"sv).identity_id == "work"sv);
+        VERIFY(downloader.downloads_of_owner(default_owner).size() == default_count);
+        VERIFY(downloader.downloads_of_owner(WebView::FileDownloader::owner_for(WebView::IsPrivate::No, "work"sv)).is_empty());
+
+        // Clearing one identity's finished downloads leaves every other owner's alone.
+        VERIFY(downloader.prune_inactive_downloads_of_owner({ WebView::IsPrivate::No, "work"_string }).is_empty());
+        VERIFY(count_of(WebView::IsPrivate::No) == default_count);
+
+        VERIFY(!downloader.prune_inactive_downloads_of_owner({ WebView::IsPrivate::Yes }).is_empty());
+        VERIFY(count_of(WebView::IsPrivate::Yes) == 0);
+        VERIFY(count_of(WebView::IsPrivate::No) == default_count);
+        outln("scoped prune");
+    }
+
     outln("PASS");
 }

@@ -20,6 +20,7 @@ use super::{
     apply_raster_transform, composite_inside_effects_of_frame, inflated, replay_into, replay_with_scroll_offsets,
 };
 use crate::context_scene::ReceivedLayerPlan;
+use crate::frame_stats::PaintedFrameSummary;
 use crate::raster_host::{FfiSublayer, LiveContent, RasterHost, SurfaceSampling};
 use crate::surfaces::painting_surface::PaintingSurface;
 use libcompositing_rust::display_list::commands::{
@@ -40,6 +41,7 @@ use libcompositing_rust::display_list::placement::{
 use libcompositing_rust::display_list::reach::Reach;
 use libcompositing_rust::display_list::replay::{CompositeClipsOfRaster, ReplaySelection};
 use libcompositing_rust::display_list::storage::ListSpan;
+use libcompositing_rust::display_list::summary::LiveContent as LiveMedia;
 use libcompositing_rust::display_list::tile_keys::{
     BandTileKeys, ContentHash, FrameStateReadByReplay, LayerRasterSettings, LiveContentVersions, TileCoverage,
     TileKeyingOfList, TileKeyingOfRasterSpace,
@@ -189,6 +191,35 @@ pub struct LayerUpdate {
 }
 
 impl LayerUpdate {
+    /// What Nerd Mode is told of the frame: the layers it composites, the tiles it rastered so far to bring them up to
+    /// date, and whether the window server shows high dynamic range video of it by itself.
+    pub(super) fn frame_stats_summary(
+        &self,
+        env: &PresentingEnvironment<'_>,
+        live_content: &LiveContent,
+    ) -> PaintedFrameSummary {
+        let window_server_shows_high_dynamic_range = env.window_server_may_show_high_dynamic_range
+            && self.layers.compositing_of_layers.iter().any(|compositing| {
+                let LayerIdentity::Media {
+                    content: LiveMedia::VideoFrame(id),
+                    ..
+                } = &compositing.identity
+                else {
+                    return false;
+                };
+                compositing.shown_by_window_server
+                    && live_content
+                        .video_sinks
+                        .get(&id.0)
+                        .is_some_and(|sink| sink.has_frame && sink.frame_holds_high_dynamic_range)
+            });
+        PaintedFrameSummary {
+            layer_count: u32::try_from(self.layers.compositing_of_layers.len()).unwrap_or(u32::MAX),
+            tiles_rastered: self.work_counts.tiles_rastered,
+            window_server_shows_high_dynamic_range,
+        }
+    }
+
     fn shown_tiles_of_layer(&self, layer_index: LayerIndex) -> &[TileShownInFrame] {
         &self.shown_tiles_by_layer[layer_index.0]
     }

@@ -38,9 +38,11 @@ class FeedbackButton;
 class FeedbackPopover;
 class LocationEdit;
 class PerformanceMonitorWidget;
+class PerformanceStrip;
 class Popover;
 class ReloadButton;
 class FieldPanel;
+class BottomFieldRow;
 class Tab;
 
 enum class ToolbarArrangement : u8 {
@@ -101,6 +103,17 @@ public:
     void set_sidebar_footer_leading_room(int);
     // The row of its own that the tab performance monitor shows in, which ends the page column in every layout.
     QWidget& performance_monitor_row() { return *m_performance_monitor_row; }
+    // With the address field at the bottom, its slot sits in this row of its own, which shows only then and only while
+    // the toolbar does. The window places it at the bottom of the page column, below the performance monitor's row, or
+    // just above the footer of the open sidebar that holds the toolbar.
+    WebView::AddressBarPosition address_bar_position() const { return m_address_bar_position; }
+    QWidget& bottom_field_row();
+    void set_bottom_field_row_in_sidebar(bool);
+    // While the field moves, as the window's layout is rebuilt, its editing session is parked, so that losing the focus
+    // for a moment ends neither the session nor its selection. Parking returns whether it parked a session, which
+    // resuming then gives the focus back to.
+    bool park_field_editing();
+    void resume_field_editing();
     // The toolbar's height in either arrangement, whichever it is in now.
     int height_in_row() const;
     int height_in_sidebar() const;
@@ -118,12 +131,18 @@ public:
     void update_downloads_button();
     void update_feedback_button();
 
+signals:
+    // The field moved to the other edge, so the window lays out its page column and sidebar again.
+    void field_position_changed();
+
 private:
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
 
     virtual void tab_settings_changed() override;
     virtual void config_variable_changed(WebView::ConfigVariableID) override;
+    virtual void address_bar_position_changed() override;
+    virtual void nerd_mode_changed() override;
 
     virtual void download_added(WebView::FileDownloader::Download const&) override;
     virtual void download_updated(WebView::FileDownloader::Download const&) override;
@@ -153,6 +172,10 @@ private:
     void raise_field_panel();
     void apply_contents_opacity();
     void update_performance_monitor_row();
+    bool field_is_at_bottom() const { return m_address_bar_position == WebView::AddressBarPosition::Bottom; }
+    void set_address_bar_position(WebView::AddressBarPosition);
+    void place_field_slot_in_bottom_row();
+    void update_bottom_field_row();
 
     WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
     QPointer<Tab> m_tab;
@@ -166,7 +189,9 @@ private:
     QWidget* m_sidebar_footer { nullptr };
     // The field's container floats in this panel over the field's slot, and grows while it lists suggestions.
     QPointer<FieldPanel> m_field_panel;
-    QWidget* m_field_slot { nullptr };
+    // NB: At the bottom, the slot and its row live in the page column or the sidebar, which may be torn down before the
+    //     toolbar is.
+    QPointer<QWidget> m_field_slot;
     QWidget* m_suggestions_area { nullptr };
     bool m_window_controls_visible { false };
     bool m_window_controls_on_left { false };
@@ -178,7 +203,10 @@ private:
     QHBoxLayout* m_location_edit_layout { nullptr };
     QPointer<LocationEdit> m_location_edit;
     QWidget* m_performance_monitor_row { nullptr };
+    WebView::AddressBarPosition m_address_bar_position { WebView::AddressBarPosition::Top };
+    QPointer<BottomFieldRow> m_bottom_field_row;
     PerformanceMonitorWidget* m_performance_monitor { nullptr };
+    PerformanceStrip* m_performance_strip { nullptr };
     QWidget* m_window_controls_separator { nullptr };
     QWidget* m_sidebar_slot { nullptr };
     QWidget* m_trailing_sidebar_slot { nullptr };

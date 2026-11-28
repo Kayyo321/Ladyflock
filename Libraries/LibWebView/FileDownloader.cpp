@@ -218,9 +218,14 @@ FileDownloader::Owner FileDownloader::owner_for(BrowsingSession const& session)
 {
     // A named identity that keeps nothing, such as a Tor-routed one, is private too, but its network is its own, not
     // that of the private windows.
-    if (session.identity_id() != Privacy::DEFAULT_IDENTITY_ID && session.identity_id() != Privacy::PRIVATE_IDENTITY_ID)
-        return { session.is_private(), session.identity_id() };
-    return { session.is_private() };
+    return owner_for(session.is_private(), session.identity_id());
+}
+
+FileDownloader::Owner FileDownloader::owner_for(IsPrivate is_private, StringView identity_id)
+{
+    if (identity_id.is_empty() || identity_id == Privacy::DEFAULT_IDENTITY_ID || identity_id == Privacy::PRIVATE_IDENTITY_ID)
+        return { is_private };
+    return { is_private, MUST(String::from_utf8(identity_id)) };
 }
 
 static ErrorOr<NonnullRefPtr<Requests::RequestClient>> request_server_client_for(FileDownloader::Download const& download)
@@ -1732,19 +1737,39 @@ void FileDownloader::fail_download(u64 id, String error)
     notify_download_updated(*download);
 }
 
-Vector<FileDownloader::Download> FileDownloader::downloads_of_session(IsPrivate is_private) const
+Vector<FileDownloader::Download> FileDownloader::downloads_of_owner(Owner const& owner) const
 {
     Vector<Download> downloads;
     for (auto const& download : m_downloads) {
-        if (download.is_private == is_private)
+        if (owner.owns(download))
             downloads.append(download);
     }
     return downloads;
 }
 
-Vector<u64> FileDownloader::prune_inactive_downloads(IsPrivate is_private)
+Vector<u64> FileDownloader::prune_inactive_downloads_of_owner(Owner const& owner)
 {
-    return remove_inactive_downloads_created_since(UnixDateTime::earliest(), is_private);
+    Vector<u64> removed_download_ids;
+
+    for (size_t i = m_downloads.size(); i > 0; --i) {
+        auto const index = i - 1;
+        auto const& download = m_downloads[index];
+        if (status_is_active(download.status))
+            continue;
+        if (!owner.owns(download))
+            continue;
+
+        auto const id = download.id;
+        forget_persisted_download(id);
+        m_active_downloads.remove(id);
+        m_downloads.remove(index);
+        removed_download_ids.append(id);
+    }
+
+    for (auto id : removed_download_ids)
+        notify_download_removed(id, owner.is_private);
+
+    return removed_download_ids;
 }
 
 Vector<u64> FileDownloader::remove_inactive_downloads_created_since(UnixDateTime since, Optional<IsPrivate> only_of_session)

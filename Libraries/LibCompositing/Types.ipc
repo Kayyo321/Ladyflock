@@ -251,6 +251,19 @@ struct Compositing::CompositorLayersDescription {
     u64 visual_context_tree_structural_epoch;
 }
 
+[ExistingCpp, RustDerive=Eq+Default]
+struct Compositing::CompositorFrameStats {
+    u32 layer_count;
+    u32 tiles_rastered_last_frame;
+    u64 tiles_rastered_total;
+    u32 last_frame_time_microseconds;
+    u32 p95_frame_time_microseconds;
+    bool uses_gpu_rasterization;
+    bool uses_remote_layer;
+    bool hdr_active;
+    Optional<u32> display_refresh_rate_millihertz;
+}
+
 [ExistingCpp]
 struct Compositing::Canvas2DCommandStreamSegment {
     Compositing::CanvasId canvas_id;

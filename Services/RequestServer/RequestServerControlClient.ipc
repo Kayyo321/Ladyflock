@@ -18,7 +18,7 @@ endpoint RequestServerControlClient
 
     rejected_self_signed_certificate(ByteString host, u16 port, ByteString fingerprint) =|
 
-    network_usage(Vector<Requests::NetworkUsage> usage, u64 interval_microseconds) =|
+    network_usage(Vector<Requests::NetworkUsage> usage, u64 interval_microseconds, u64 generation) =|
 
     estimated_cache_size(u64 cache_size_estimation_id, Requests::CacheSizes sizes) =|
     removed_cache_entries(u64 clear_cache_request_id) =|

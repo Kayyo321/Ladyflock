@@ -18,6 +18,7 @@
 #include <LibWeb/HTML/NavigationParamsDescriptor.h>
 #include <LibWeb/HTML/PolicyContainers.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/Page/Page.h>
 #include <LibWeb/WebDriver/BiDi/Network.h>
 
 namespace Web::HTML {
@@ -264,7 +265,7 @@ static GC::Ref<GC::Function<void(Optional<StringView>)>> network_navigation_resp
     });
 }
 
-static ErrorOr<GC::Ref<Fetch::Infrastructure::ResponseView>> create_navigation_response_from_descriptor(JS::Realm& realm, LocalNavigable& navigable, NavigationResponseDescriptor descriptor, RefPtr<Fetch::Infrastructure::FetchTimingInfo> timing_info, RefPtr<NavigationResponseNetworkEventState> network_response_state)
+static ErrorOr<GC::Ref<Fetch::Infrastructure::ResponseView>> create_navigation_response_from_descriptor(JS::Realm& realm, LocalNavigable& navigable, NavigationResponseDescriptor descriptor, RefPtr<Fetch::Infrastructure::FetchTimingInfo> timing_info, RefPtr<NavigationResponseNetworkEventState> network_response_state, RefPtr<Fetch::Infrastructure::NavigationNetworkDetails>& network_details)
 {
     auto response = descriptor.network_error_message.has_value()
         ? Fetch::Infrastructure::Response::network_error(move(*descriptor.network_error_message))
@@ -283,7 +284,19 @@ static ErrorOr<GC::Ref<Fetch::Infrastructure::ResponseView>> create_navigation_r
         Requests::RequestTransferLeaseKey transfer_lease { handle.request_server_client_id, handle.request_server_request_id };
         auto network_response = descriptor.webdriver_bidi_network_response.is_object() ? Optional<JsonObject>(descriptor.webdriver_bidi_network_response.as_object()) : Optional<JsonObject> {};
         auto on_network_settled = network_navigation_response_observer(navigable, response, timing_info, move(network_response), move(network_response_state));
-        auto body_view = Fetch::Fetching::adopt_navigation_response_body(realm, response, handle.request_server_top_level_site, transfer_lease, timing_info, on_network_settled);
+        // NB: Each URL of the response's URL list was one request: the first, and one per redirect.
+        auto cache_state = Requests::CacheState::NotCached;
+        if (response->cache_state() == Fetch::Infrastructure::Response::CacheState::Local)
+            cache_state = Requests::CacheState::Local;
+        else if (response->cache_state() == Fetch::Infrastructure::Response::CacheState::Validated)
+            cache_state = Requests::CacheState::Validated;
+        auto hop_count = static_cast<u32>(min<size_t>(max<size_t>(response->url_list().size(), 1), NumericLimits<u32>::max()));
+        // NB: Only Nerd Mode reads these, and only for a tab's top-level document. Every such document keeps them, so that
+        //     turning Nerd Mode on shows its status, protocol and timing without a reload (NerdMode.md §1, rule 1). That is
+        //     one small record per tab, filled from what RequestServer sends anyway; frames keep none.
+        if (navigable.is_top_level_traversable())
+            network_details = Fetch::Infrastructure::NavigationNetworkDetails::create(response->status(), cache_state, hop_count);
+        auto body_view = Fetch::Fetching::adopt_navigation_response_body(realm, response, handle.request_server_top_level_site, transfer_lease, timing_info, on_network_settled, network_details);
         if (!body_view)
             return Error::from_string_literal("Unable to adopt transferred navigation response body");
         return Fetch::Infrastructure::ResponseView::create(response, body_view);
@@ -325,7 +338,8 @@ ErrorOr<NavigationParamsVariant> create_navigation_params_from_descriptor(JS::Re
     RefPtr<NavigationResponseNetworkEventState> network_response_state;
     if (network_response.is_object())
         network_response_state = adopt_ref(*new NavigationResponseNetworkEventState);
-    auto response = TRY(create_navigation_response_from_descriptor(realm, navigable, move(params.response), fetch_timing_info, network_response_state));
+    RefPtr<Fetch::Infrastructure::NavigationNetworkDetails> network_details;
+    auto response = TRY(create_navigation_response_from_descriptor(realm, navigable, move(params.response), fetch_timing_info, network_response_state, network_details));
     GC::Ptr<Environment> reserved_environment;
     if (params.reserved_environment.has_value()) {
         reserved_environment = Environment::create(
@@ -356,6 +370,7 @@ ErrorOr<NavigationParamsVariant> create_navigation_params_from_descriptor(JS::Re
     navigation_params->fetch_timing_info = fetch_timing_info;
     navigation_params->webdriver_bidi_network_response = move(network_response);
     navigation_params->webdriver_bidi_network_response_state = move(network_response_state);
+    navigation_params->network_details = move(network_details);
     navigation_params->agent_cluster_id = params.agent_cluster_id;
     navigation_params->agent_cluster_is_origin_keyed = params.agent_cluster_is_origin_keyed;
     navigation_params->agent_cluster_cross_origin_isolation_mode = params.agent_cluster_cross_origin_isolation_mode;

@@ -15,6 +15,7 @@
 #include <LibHTTP/NetworkIsolationKey.h>
 #include <LibIPC/File.h>
 #include <LibIPC/Forward.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <LibURL/URL.h>
 
 namespace Requests {
@@ -34,6 +35,9 @@ struct ExportedRequest {
 
     // The exporter could only reach the server through a certificate exception, so the response must not be cached.
     bool may_rely_on_certificate_exception { false };
+
+    // What the exporter read of the connection the response arrived over, if it read it (see ResponseConnectionInfo).
+    Optional<ResponseConnectionInfo> connection_info;
 
     IPC::File body;
     IPC::File status;

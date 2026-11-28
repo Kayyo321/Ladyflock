@@ -130,6 +130,30 @@
                 background-color: var(--accent);
             }
 
+            /* Nerd Mode's technical line under a download. Its numbers keep their width as they change, so the line does
+               not shift while a download runs. */
+            .download-nerd {
+                display: none;
+                flex-wrap: wrap;
+                gap: 2px 0;
+                margin-top: 8px;
+
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                line-height: 1.5;
+            }
+
+            body.nerd-mode .download-nerd {
+                display: flex;
+            }
+
+            .download-nerd span {
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
             .download-status {
                 font-size: 13px;
                 font-weight: 600;
@@ -202,7 +226,11 @@
                 { divisor: 1000 ** 4, suffix: "TB" },
             ];
 
+            const exactFormatter = new Intl.NumberFormat([], { maximumFractionDigits: 0 });
+            const percentFormatter = new Intl.NumberFormat([], { maximumFractionDigits: 1 });
+
             let downloads = [];
+            let nerdMode = false;
             const downloadRows = new Map();
 
             function createElement(tagName, properties = {}, children = []) {
@@ -272,6 +300,85 @@
 
                 const unit = unitForDownloadSize(download.downloadedSize);
                 return `${sizeFormatter.format(download.downloadedSize / unit.divisor)} ${unit.suffix}`;
+            }
+
+            function isoTimestamp(milliseconds) {
+                return new Date(milliseconds).toISOString().replace(/\.\d{3}Z$/, "Z");
+            }
+
+            function exactBytes(bytes) {
+                return exactFormatter.format(bytes);
+            }
+
+            function sourceHostAndPath(url) {
+                try {
+                    const parsed = new URL(url);
+                    return `${parsed.host}${parsed.pathname}`;
+                } catch {
+                    return url;
+                }
+            }
+
+            function segmentDownloaded(segment) {
+                const size = segment.end - segment.start + 1;
+                return { size, downloaded: Math.min(Math.max(segment.next - segment.start, 0), size) };
+            }
+
+            // A byte range can outlive the connection that fetched it, so the ranges are never called connections.
+            function segmentTooltip(segment, index, count) {
+                const { size, downloaded } = segmentDownloaded(segment);
+                const percent = percentFormatter.format((downloaded / size) * 100);
+                const next = downloaded >= size ? "complete" : `next ${exactBytes(segment.next)}`;
+                return `Range ${index + 1} of ${count}: bytes ${exactBytes(segment.start)}–${exactBytes(segment.end)} · ${next} · ${percent}% (${exactBytes(downloaded)} / ${exactBytes(size)} B)`;
+            }
+
+            function nerdDetails(download) {
+                const isActive = download.status === "in-progress" || download.status === "paused";
+                const details = [`Download #${download.id}`];
+
+                if (download.totalSize !== null && download.totalSize !== undefined)
+                    details.push(`${exactBytes(download.downloadedSize)} / ${exactBytes(download.totalSize)} B`);
+                else details.push(`${exactBytes(download.downloadedSize)} B`);
+
+                // The connection count is that of the transfer now running; a finished download has no peak to show.
+                if (download.status === "in-progress")
+                    details.push(download.connectionCount === 1 ? "1 conn" : `${download.connectionCount} conns`);
+
+                details.push(download.canResume ? "Range: resumable" : "Range: non-resumable");
+                if (isActive) details.push(download.isWaitingToRetry ? "Retry: waiting" : "Retry: none");
+
+                const segments = download.segments || [];
+                if (segments.length > 1) {
+                    const complete = segments.filter(segment => {
+                        const { size, downloaded } = segmentDownloaded(segment);
+                        return downloaded >= size;
+                    }).length;
+                    details.push(`${complete}/${segments.length} ranges done`);
+                }
+
+                details.push(sourceHostAndPath(download.url));
+                details.push(download.destination);
+                if (download.createdTime !== null && download.createdTime !== undefined)
+                    details.push(isoTimestamp(download.createdTime));
+
+                return details;
+            }
+
+            function updateNerdDetails(element, download) {
+                if (!nerdMode) {
+                    element.replaceChildren();
+                    return;
+                }
+
+                const details = nerdDetails(download);
+                if (element.children.length !== details.length)
+                    element.replaceChildren(...details.map(() => createElement("span")));
+                // NB: The separators are text of their own, so the line reads and copies the way it looks.
+                details.forEach((detail, index) => {
+                    const text = index === 0 ? detail : `\u00a0· ${detail}`;
+                    const span = element.children[index];
+                    if (span.textContent !== text) span.textContent = text;
+                });
             }
 
             function createActionButton(className, textContent, message, downloadId) {
@@ -348,6 +455,7 @@
                                 className: "download-detail",
                             }),
                         ]),
+                        createElement("div", { className: "download-nerd" }),
                     ]),
                     createElement("div", { className: "download-actions" }),
                 ]);
@@ -377,12 +485,15 @@
                 }
 
                 downloadSegments.forEach((segment, index) => {
-                    const size = segment.end - segment.start + 1;
-                    const downloaded = Math.min(Math.max(segment.next - segment.start, 0), size);
+                    const { size, downloaded } = segmentDownloaded(segment);
 
                     const block = segments.children[index];
                     block.style.flexGrow = `${size}`;
                     block.firstChild.style.width = `${(downloaded / size) * 100}%`;
+
+                    // Each range tells its offsets and progress on hover in Nerd Mode only.
+                    if (nerdMode) block.title = segmentTooltip(segment, index, downloadSegments.length);
+                    else block.removeAttribute("title");
                 });
             }
 
@@ -418,6 +529,7 @@
                 status.textContent = statusLabel(download);
 
                 row.querySelector(".download-detail").textContent = detailLabel(download);
+                updateNerdDetails(row.querySelector(".download-nerd"), download);
                 updateActions(row.querySelector(".download-actions"), download);
             }
 
@@ -487,6 +599,11 @@
                 render();
             }
 
+            function setNerdMode(enabled) {
+                nerdMode = enabled === true;
+                document.body.classList.toggle("nerd-mode", nerdMode);
+            }
+
             pruneInactiveDownloadsButton.addEventListener("click", () => {
                 ladybird.sendMessage("pruneInactiveDownloads");
             });
@@ -498,7 +615,11 @@
             document.addEventListener("WebUIMessage", event => {
                 const { name, data } = event.detail;
                 if (name === "loadDownloads") {
-                    downloads = data;
+                    setNerdMode(data.nerdMode);
+                    downloads = data.downloads;
+                    render();
+                } else if (name === "nerdModeChanged") {
+                    setNerdMode(data);
                     render();
                 } else if (name === "downloadAdded" || name === "downloadUpdated") {
                     updateDownload(data);

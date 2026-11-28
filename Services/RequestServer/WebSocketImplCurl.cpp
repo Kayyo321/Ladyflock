@@ -275,6 +275,11 @@ bool WebSocketImplCurl::flush_pending_write_buffer()
     return true;
 }
 
+void WebSocketImplCurl::set_performance_origin(int client_id, u64 page_id)
+{
+    m_performance_origin = { client_id, page_id, 0, 0, Request::network_attribution_epoch() };
+}
+
 void WebSocketImplCurl::add_network_usage(u64 download_bytes, u64 upload_bytes) const
 {
     auto usage = m_performance_origin;

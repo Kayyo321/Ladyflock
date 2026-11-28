@@ -252,6 +252,12 @@ void RequestClient::request_finished(u64 request_id, u64 total_size, RequestTimi
         m_requests.remove(request_id);
 }
 
+void RequestClient::response_connection_info_available(u64 request_id, ResponseConnectionInfo info)
+{
+    if (RefPtr<Request> request = m_requests.get(request_id).value_or(nullptr))
+        request->did_receive_connection_info({}, move(info));
+}
+
 void RequestClient::headers_became_available(u64 request_id, URL::URL url, Vector<HTTP::Header> response_headers, Optional<u32> status_code, Optional<String> reason_phrase, CacheState cache_state, ByteString http_version)
 {
     RefPtr<Request> request = m_requests.get(request_id).value_or(nullptr);

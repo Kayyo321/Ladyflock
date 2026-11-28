@@ -15,6 +15,7 @@ endif()
 add_library(ladybird_impl STATIC
     AllTabsPopover.cpp
     Actions.cpp
+    AddressBarNerdStats.cpp
     Application.cpp
     ApplicationActions.cpp
     Autocomplete.cpp
@@ -26,6 +27,7 @@ add_library(ladybird_impl STATIC
     BookmarksPage.cpp
     DownloadPresentation.cpp
     DownloadsPage.cpp
+    BrowserTelemetry.cpp
     BrowserWindow.cpp
     ChromeStyle.cpp
     CompositorLayersWindow.cpp
@@ -51,11 +53,16 @@ add_library(ladybird_impl STATIC
     LocationEdit.cpp
     Menu.cpp
     NativeTextEditingLineEdit.cpp
+    NerdPresentation.cpp
+    NerdTelemetry.cpp
+    NerdOverlayPill.cpp
+    NerdWindowPresentation.cpp
     NativeWindowContainer.cpp
     NotificationBar.cpp
     PageCard.cpp
     PaneBar.cpp
     PerformanceMonitorWidget.cpp
+    PerformanceStrip.cpp
     PermissionPromptPopover.cpp
     PictureInPictureWindow.cpp
     PlainText.cpp
@@ -76,6 +83,7 @@ add_library(ladybird_impl STATIC
     SystemAppearance.cpp
     Tab.cpp
     TabBar.cpp
+    TabNerdPresentation.cpp
     Theme.cpp
     VersionPage.cpp
     WebCompatReportReview.cpp
@@ -94,7 +102,7 @@ if (NOT APPLE AND NOT WIN32 AND NOT ANDROID)
 endif()
 
 target_link_libraries(ladybird_impl PUBLIC Qt::Core Qt::Gui Qt::Widgets)
-target_link_libraries(ladybird_impl PRIVATE LibDatabase LibFileSystem LibPrivacy LibUnicode)
+target_link_libraries(ladybird_impl PRIVATE LibDatabase LibFileSystem LibPrivacy LibRequests LibUnicode)
 
 if (TARGET Qt6::Positioning)
     target_sources(ladybird_impl PRIVATE GeolocationProviderQt.cpp GeolocationProviderQt.h)

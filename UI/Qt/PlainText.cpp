@@ -4,14 +4,19 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/TypeCasts.h>
+#include <AK/Vector.h>
+#include <UI/Qt/AllTabsPopover.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/PaneBar.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/TabBar.h>
 #include <UI/Qt/Theme.h>
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QBasicTimer>
 #include <QCursor>
 #include <QEvent>
@@ -19,6 +24,7 @@
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -53,6 +59,14 @@ static constexpr int VERTICAL_TEXT_MARGIN = 3;
 
 static constexpr int HIDE_DELAY_MS = 300;
 
+// The rows of a tooltip with columns sit under its text, their labels in one column and values in the other.
+static constexpr int ROWS_TOP_GAP = 6;
+static constexpr int ROW_SPACING = 1;
+static constexpr int ROW_COLUMN_GAP = 12;
+static constexpr int MAXIMUM_ROW_COUNT = 12;
+static constexpr int MAXIMUM_VALUE_LINE_COUNT = 4;
+static constexpr qsizetype MAXIMUM_ROW_TEXT_LENGTH = 512;
+
 static constexpr QChar ELLIPSIS { 0x2026 };
 
 // How far from the point of interest a tooltip starts, to clear the mouse cursor, where its size isn't known.
@@ -72,6 +86,27 @@ static QString tooltip_text_for_layout(QString const& text)
     result.replace(QLatin1Char('\r'), QLatin1Char('\n'));
     // NB: A QTextLayout is a single paragraph, so that's what its line breaks have to be.
     result.replace(QLatin1Char('\n'), QChar::LineSeparator);
+    return result;
+}
+
+// NB: Which tooltip is shown is told apart by all of its text, so changing only a row's value lays it out again.
+static QString tooltip_identity(ToolTipContent const& content)
+{
+    auto identity = content.text;
+    for (auto const& row : content.rows) {
+        identity += QChar(0x1E);
+        identity += row.label;
+        identity += QChar(0x1F);
+        identity += row.value;
+    }
+    return identity;
+}
+
+static QString single_line(QString const& text)
+{
+    auto result = text.length() > MAXIMUM_ROW_TEXT_LENGTH ? with_length_at_most(text, MAXIMUM_ROW_TEXT_LENGTH) + ELLIPSIS : text;
+    result.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    result.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return result;
 }
 
@@ -144,18 +179,20 @@ public:
         return m_source_text == text && (m_rect.isNull() || m_rect.contains(local_position));
     }
 
-    void set_content(QString const& text, QPoint global_position, QWidget& widget, QRect rect, int display_time_ms)
+    void set_content(ToolTipContent const& content, QPoint global_position, QWidget& widget, int display_time_ms)
     {
-        m_source_text = text;
+        m_source_text = tooltip_identity(content);
         m_widget = &widget;
-        m_rect = rect;
+        m_rect = content.rect;
 
         auto* screen = screen_at(global_position, widget);
         setScreen(screen);
-        auto size = lay_out_text(tooltip_text_for_layout(text), *screen);
-        setAccessibleName(m_layout.text());
+        auto size = lay_out_content(content, *screen);
+        // NB: The name is set once for each tooltip shown, which is when assistive technology reads it.
+        auto accessible_text = content.accessible_text.isEmpty() ? m_layout.text() : content.accessible_text;
+        setAccessibleName(accessible_text);
 
-        auto display_time = display_time_ms > 0 ? display_time_ms : 10000 + 40 * max(0, static_cast<int>(m_layout.text().length()) - 100);
+        auto display_time = display_time_ms > 0 ? display_time_ms : 10000 + 40 * max(0, static_cast<int>(accessible_text.length()) - 100);
         m_expire_timer.start(display_time, this);
         m_hide_timer.stop();
 
@@ -263,14 +300,88 @@ private:
         perform_layout(with_length_at_most(text, last_line_start) + ELLIPSIS, text_width);
     }
 
-    QSize lay_out_text(QString const& text, QScreen const& screen)
+    QSize lay_out_content(ToolTipContent const& content, QScreen const& screen)
     {
         auto text_width = min(MAXIMUM_TEXT_WIDTH, screen.geometry().width() - 4 * HORIZONTAL_TEXT_MARGIN);
-        auto laid_out_length = perform_layout(text, text_width);
-        if (laid_out_length < text.length())
-            lay_out_with_ellipsis(text, laid_out_length, m_layout.lineAt(m_layout.lineCount() - 1).textStart(), text_width);
+        m_rows.clear();
+        m_text_size = {};
+        m_has_text = !content.text.isEmpty() || content.rows.isEmpty();
+        if (m_has_text) {
+            auto text = tooltip_text_for_layout(content.text);
+            auto laid_out_length = perform_layout(text, text_width);
+            if (laid_out_length < text.length())
+                lay_out_with_ellipsis(text, laid_out_length, m_layout.lineAt(m_layout.lineCount() - 1).textStart(), text_width);
+        } else {
+            m_layout.clearLayout();
+            m_layout.setText({});
+        }
 
-        return m_text_size + QSize(2 * HORIZONTAL_TEXT_MARGIN, 2 * VERTICAL_TEXT_MARGIN);
+        auto size = m_text_size;
+        if (!content.rows.isEmpty()) {
+            auto rows_size = lay_out_rows(content.rows, text_width, m_has_text ? m_text_size.height() + ROWS_TOP_GAP : 0);
+            size = { max(size.width(), rows_size.width()), rows_size.height() };
+        }
+        return size + QSize(2 * HORIZONTAL_TEXT_MARGIN, 2 * VERTICAL_TEXT_MARGIN);
+    }
+
+    // NB: The labels are words and the values are readings, so only the values take tabular figures. Each value wraps
+    //     within its own column, so a long one never runs under the labels.
+    QSize lay_out_rows(QList<ToolTipRow> const& rows, int text_width, qreal top)
+    {
+        auto value_font = font();
+        value_font.setFeature("tnum", 1);
+        QTextOption label_option;
+        label_option.setWrapMode(QTextOption::NoWrap);
+        QTextOption value_option;
+        value_option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+
+        qreal label_column_width = 0;
+        for (auto const& row : rows.first(min<qsizetype>(rows.size(), MAXIMUM_ROW_COUNT))) {
+            auto layout = make<RowLayout>();
+            layout->label.setFont(font());
+            layout->label.setText(single_line(row.label));
+            layout->label.setTextOption(label_option);
+            layout->label.beginLayout();
+            auto line = layout->label.createLine();
+            if (line.isValid()) {
+                line.setLineWidth(text_width);
+                label_column_width = max(label_column_width, line.naturalTextWidth());
+            }
+            layout->label.endLayout();
+
+            layout->value.setFont(value_font);
+            layout->value.setText(single_line(row.value));
+            layout->value.setTextOption(value_option);
+            m_rows.append(AK::move(layout));
+        }
+
+        m_label_column_width = qCeil(label_column_width);
+        auto value_left = m_label_column_width + ROW_COLUMN_GAP;
+        // NB: A very long label still leaves the values half of the width.
+        auto value_width = max(text_width - value_left, text_width / 2);
+
+        qreal height = top;
+        qreal natural_width = 0;
+        for (auto& row : m_rows) {
+            row->top = height;
+            qreal value_height = 0;
+            qreal value_natural_width = 0;
+            row->value.beginLayout();
+            while (row->value.lineCount() < MAXIMUM_VALUE_LINE_COUNT) {
+                auto line = row->value.createLine();
+                if (!line.isValid())
+                    break;
+                line.setLineWidth(value_width);
+                line.setPosition({ static_cast<qreal>(value_left), value_height });
+                value_height += line.height();
+                value_natural_width = max(value_natural_width, line.naturalTextWidth());
+            }
+            row->value.endLayout();
+            auto label_height = row->label.lineCount() > 0 ? row->label.lineAt(0).height() : 0;
+            height += max(label_height, value_height) + ROW_SPACING;
+            natural_width = max(natural_width, value_left + value_natural_width);
+        }
+        return { qCeil(natural_width), qCeil(height - ROW_SPACING) };
     }
 
     static QPoint position_for(QPoint global_position, QSize size, QWidget const& widget, QScreen const& screen)
@@ -298,7 +409,18 @@ private:
         painter.drawRect(rect().adjusted(0, 0, -1, -1));
 
         painter.setPen(panel.text);
-        m_layout.draw(&painter, QPointF(HORIZONTAL_TEXT_MARGIN, VERTICAL_TEXT_MARGIN));
+        QPointF origin(HORIZONTAL_TEXT_MARGIN, VERTICAL_TEXT_MARGIN);
+        if (m_has_text)
+            m_layout.draw(&painter, origin);
+        // NB: The labels are muted, but stay legible on the panel in every theme.
+        auto label_color = Theme::with_minimum_contrast(panel.muted, panel.surface, 4.5f);
+        for (auto const& row : m_rows) {
+            auto row_origin = origin + QPointF(0, row->top);
+            painter.setPen(label_color);
+            row->label.draw(&painter, row_origin);
+            painter.setPen(panel.text);
+            row->value.draw(&painter, row_origin);
+        }
     }
 
     virtual void resizeEvent(QResizeEvent*) override
@@ -335,6 +457,16 @@ private:
     QRect m_rect;
     QTextLayout m_layout;
     QSize m_text_size;
+    bool m_has_text { true };
+    struct RowLayout {
+        AK_ALLOC_WITH_KMALLOC;
+
+        QTextLayout label;
+        QTextLayout value;
+        qreal top { 0 };
+    };
+    Vector<NonnullOwnPtr<RowLayout>> m_rows;
+    int m_label_column_width { 0 };
     QBasicTimer m_hide_timer;
     QBasicTimer m_expire_timer;
 };
@@ -343,17 +475,22 @@ static QPointer<PlainTextToolTipWindow> s_tooltip_window;
 
 void show_tooltip(QPoint global_position, QString const& text, QWidget& widget, QRect rect, int display_time_ms)
 {
-    if (text.isEmpty()) {
+    show_tooltip(global_position, ToolTipContent { .text = text, .rect = rect, .rows = {}, .accessible_text = {} }, widget, display_time_ms);
+}
+
+void show_tooltip(QPoint global_position, ToolTipContent const& content, QWidget& widget, int display_time_ms)
+{
+    if (content.text.isEmpty() && content.rows.isEmpty()) {
         hide_tooltip();
         return;
     }
 
     // NB: A window that was closed is only waiting to be deleted, and it isn't visible, so it's never used again.
     if (s_tooltip_window && s_tooltip_window->isVisible() && s_tooltip_window->widget() == &widget) {
-        if (s_tooltip_window->shows(text, widget.mapFromGlobal(global_position)))
+        if (s_tooltip_window->shows(tooltip_identity(content), widget.mapFromGlobal(global_position)))
             s_tooltip_window->cancel_hide();
         else
-            s_tooltip_window->set_content(text, global_position, widget, rect, display_time_ms);
+            s_tooltip_window->set_content(content, global_position, widget, display_time_ms);
         return;
     }
 
@@ -361,7 +498,7 @@ void show_tooltip(QPoint global_position, QString const& text, QWidget& widget, 
         s_tooltip_window->hide_now();
 
     s_tooltip_window = new PlainTextToolTipWindow(widget);
-    s_tooltip_window->set_content(text, global_position, widget, rect, display_time_ms);
+    s_tooltip_window->set_content(content, global_position, widget, display_time_ms);
     s_tooltip_window->show();
 }
 
@@ -377,17 +514,40 @@ static Optional<ToolTipContent> tooltip_at(QWidget& widget, QPoint position)
         if (auto content = tab_bar->tooltip_at(position); content.has_value())
             return content;
     }
+    if (auto* pane_bar = as_if<PaneBar>(&widget)) {
+        if (auto content = pane_bar->tooltip_at(position); content.has_value())
+            return content;
+    }
+    if (auto content = all_tabs_list_tooltip_at(widget, position); content.has_value())
+        return content;
 
     // NB: Item views handle tooltips for their viewport, whose events go to the view by way of an event filter.
     if (auto* view = as_if<QAbstractItemView>(widget.parentWidget()); view && view->viewport() == &widget) {
         auto index = view->indexAt(position);
         if (auto text = index.data(Qt::ToolTipRole).toString(); !text.isEmpty())
-            return ToolTipContent { .text = move(text), .rect = view->visualRect(index) };
+            return ToolTipContent { .text = move(text), .rect = view->visualRect(index), .rows = {}, .accessible_text = {} };
+    }
+
+    // NB: A menu that shows its actions' tooltips shows one only when it was given one, as QMenu itself does. An action
+    //     without a tooltip gives its text, without mnemonics and an ellipsis, in its place.
+    if (auto* menu = as_if<QMenu>(&widget); menu && menu->toolTipsVisible()) {
+        if (auto* action = menu->actionAt(position)) {
+            auto text = action->toolTip();
+            auto stripped = action->text();
+            stripped.replace(QStringLiteral("..."), QString {});
+            for (qsizetype i = 0; i < stripped.size(); ++i) {
+                if (stripped[i] == '&')
+                    stripped.remove(i, 1);
+            }
+            if (text.isEmpty() || text == stripped)
+                return ToolTipContent { .text = {}, .rect = {}, .rows = {}, .accessible_text = {} };
+            return ToolTipContent { .text = move(text), .rect = menu->actionGeometry(action), .rows = {}, .accessible_text = {} };
+        }
     }
 
     // NB: A button with a default action has that action's tooltip here, or else the text of the action.
     if (auto text = widget.toolTip(); !text.isEmpty())
-        return ToolTipContent { .text = move(text), .rect = {} };
+        return ToolTipContent { .text = move(text), .rect = {}, .rows = {}, .accessible_text = {} };
 
     return {};
 }
@@ -411,8 +571,8 @@ bool PlainTextEventFilter::eventFilter(QObject* object, QEvent* event)
         //     this takes every one of these events, and no widget can pass its tooltip to QToolTip.
         auto const& help_event = *static_cast<QHelpEvent*>(event);
         if (auto content = tooltip_at(*widget, help_event.pos()); content.has_value()) {
-            if (!content->text.isEmpty())
-                show_tooltip(help_event.globalPos(), content->text, *widget, content->rect, widget->toolTipDuration());
+            if (!content->text.isEmpty() || !content->rows.isEmpty())
+                show_tooltip(help_event.globalPos(), *content, *widget, widget->toolTipDuration());
             event->accept();
         } else {
             event->ignore();

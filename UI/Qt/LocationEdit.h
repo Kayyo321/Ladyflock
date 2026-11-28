@@ -15,7 +15,9 @@
 
 #include <QPointer>
 #include <QString>
+#include <UI/Qt/AddressBarNerdStats.h>
 #include <UI/Qt/NativeTextEditingLineEdit.h>
+#include <UI/Qt/NerdTelemetry.h>
 
 class QAction;
 class QEvent;
@@ -31,6 +33,7 @@ namespace Ladybird {
 
 class Autocomplete;
 class InUseChip;
+class NerdChip;
 
 class LocationEdit final
     : public NativeTextEditingLineEdit
@@ -73,10 +76,15 @@ public:
     void set_shows_host_only(bool);
     // While a host is set, the suggestions are listed in it instead of in a popup below the field.
     void set_suggestions_host(QWidget*);
+    // With the field at the bottom of the window, the suggestions are listed above it, in the room above it.
+    void set_suggestions_above(bool);
     bool is_editing_location() const { return m_is_editing_location; }
     void show_autocomplete();
     void park_editing_session();
     bool has_parked_editing_session() const { return m_parked_editing_session.has_value(); }
+    // A parked session picks up again as the field gets the focus back. A field that never lost the focus while its
+    // session was parked, as when the window's layout was rebuilt around it, picks it up through this.
+    void resume_parked_editing_session();
     // Shows the focus ring of a focused field at once, rather than fading it in, as the focus moves to it from another
     // tab's field, whose ring was showing.
     void show_focus_ring_at_once();
@@ -90,6 +98,15 @@ public:
     QWidget& trailing_action_button() const;
     QWidget& site_settings_button() const;
     Function<void(String, Optional<URL::URL>, WebView::OmniboxDestinationKind)> on_navigation;
+
+    // Nerd Mode (NerdMode.md §5.4, §5.7.4). The field asks its tab for the figures it shows as it needs them, and the
+    // tab says when they changed. Without a provider, the field shows none.
+    Function<AddressBarNerdInputs()> nerd_inputs_provider;
+    void nerd_stats_did_change();
+    // The tab's hold on the collection the chips need. The field asks through it for navigation figures while Nerd Mode
+    // and its address bar figures are on, and for nothing otherwise.
+    void set_nerd_interest(NerdTelemetry::Interest);
+    bool shows_nerd_address_bar_stats() const;
 
 signals:
     void focus_return_requested();
@@ -110,6 +127,17 @@ private:
     virtual QSize minimumSizeHint() const override;
 
     virtual void search_engine_settings_changed() override;
+    virtual void nerd_mode_changed() override;
+    virtual void config_variable_changed(WebView::ConfigVariableID) override;
+
+    AddressBarNerdInputs nerd_inputs() const;
+    void update_nerd_mode();
+    void update_nerd_chips();
+    void update_nerd_tooltips();
+    void update_nerd_tags();
+    int nerd_chips_width() const;
+    QString site_settings_tooltip() const;
+    QString zoom_indicator_tooltip() const;
 
     void show_full_url_preserving_display_selection();
     int serialized_url_position_for_display_position(int) const;
@@ -139,6 +167,9 @@ private:
     QString display_url() const;
     void set_text_and_restart_editing(QString const& text);
 
+    struct ParkedEditingSession;
+    void restore_parked_editing_session(ParkedEditingSession const&);
+
     WebView::Settings const& m_settings;
     WebView::Omnibox m_omnibox;
     Autocomplete* m_autocomplete { nullptr };
@@ -165,6 +196,10 @@ private:
     QVariantAnimation* m_focus_ring_animation { nullptr };
     QGraphicsEffect* m_focus_ring_effect { nullptr };
     QAction* m_zoom_action { nullptr };
+    NerdChip* m_nerd_status_chip { nullptr };
+    NerdChip* m_nerd_load_time_chip { nullptr };
+    NerdTelemetry::Interest m_nerd_interest;
+    bool m_shows_nerd_address_bar_stats { false };
 
     Optional<URL::URL> m_url;
     bool m_url_is_hidden { false };

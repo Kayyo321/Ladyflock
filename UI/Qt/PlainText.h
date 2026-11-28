@@ -8,6 +8,7 @@
 
 #include <AK/kmalloc.h>
 
+#include <QList>
 #include <QObject>
 #include <QPoint>
 #include <QRect>
@@ -33,13 +34,25 @@ public:
     virtual bool eventFilter(QObject*, QEvent*) override;
 };
 
+// A row of a tooltip that lays out its labels in one column and their values in another, so that they line up in any
+// font. The values use tabular figures, as they are live readings (NerdMode.md §5.1B).
+struct ToolTipRow {
+    QString label;
+    QString value;
+};
+
 struct ToolTipContent {
     QString text;
     QRect rect;
+    // Shown under the text, after a gap.
+    QList<ToolTipRow> rows;
+    // What assistive technology reads for the tooltip, or the text itself if empty.
+    QString accessible_text;
 };
 
 // If the rect isn't empty, the tooltip hides when the mouse leaves it. It is in the coordinates of the given widget.
 void show_tooltip(QPoint global_position, QString const& text, QWidget& widget, QRect rect = {}, int display_time_ms = -1);
+void show_tooltip(QPoint global_position, ToolTipContent const&, QWidget& widget, int display_time_ms = -1);
 void hide_tooltip();
 
 }

@@ -3267,6 +3267,41 @@ void WebContentPage::did_reach_dom_content_loaded(Web::HTML::CrossProcessId navi
         document->defer_dom_content_loaded();
 }
 
+// NB: A renderer's Nerd Mode sample describes a document it claims to host. Only the page hosting the active document of
+//     the view's top-level traversable reports for the tab; a frame's process hosts no document the tab is sampled for.
+//     The view then checks the collection's generation and the document again.
+bool WebContentPage::hosts_nerd_stats_source(NerdStatsSource const& source) const
+{
+    if (!m_is_open || !has_traversable())
+        return false;
+    auto& traversable = this->traversable();
+    if (source.navigable_id != traversable.id() || !hosts_active_document_of(traversable))
+        return false;
+    return traversable.active_document().id() == source.document_id;
+}
+
+void WebContentPage::did_update_renderer_nerd_stats(NerdStatsSource source, RendererNerdStats stats)
+{
+    if (!hosts_nerd_stats_source(source))
+        return;
+    view().did_receive_renderer_nerd_stats(source, move(stats));
+}
+
+void WebContentPage::did_update_navigation_stats(NerdStatsSource source, TabNavigationStats stats)
+{
+    if (!hosts_nerd_stats_source(source))
+        return;
+    // NB: The IPC compiler bounds the plain strings; what they hold, and how the counts relate, is checked here.
+    if (!navigation_stats_are_well_formed(stats))
+        return;
+    // NB: The renderer does not know how the browser resolves names, so the configured mode is the browser's to state.
+    stats.dns_mode = Application::settings().dns_settings().visit(
+        [](SystemDNS const&) { return "System"_string; },
+        [](DNSOverTLS const&) { return "TLS"_string; },
+        [](DNSOverUDP const&) { return "UDP"_string; });
+    view().did_receive_navigation_stats(source, move(stats));
+}
+
 void WebContentPage::did_finish_loading(Web::HTML::CrossProcessId navigable_id, Web::HTML::CrossProcessId document_id)
 {
     // NB: Only the page hosting the active document finishes loading it. A page standing in for a document the

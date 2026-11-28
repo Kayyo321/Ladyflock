@@ -900,3 +900,23 @@ TEST_CASE(the_search_for_a_typed_address_does_not_take_a_remote_slot)
     EXPECT_EQ(results.size(), 6u);
     EXPECT(results.contains([](auto const& result) { return result.text == "setup.py develop"sv; }));
 }
+
+TEST_CASE(a_bookmark_for_a_page_in_the_history_keeps_its_history_figures)
+{
+    auto visited = history("https://ladybird.org/news"sv, 900);
+    visited.history_visit_count = 7;
+    visited.history_decayed_visit_score = 2.5;
+
+    auto results = WebView::mux_autocomplete_suggestions(
+        "ladybird.org/n"sv,
+        {},
+        { move(visited), bookmark("https://ladybird.org/news"sv, 950) },
+        {},
+        8);
+
+    auto row = results.find_if([](auto const& result) { return result.text == "https://ladybird.org/news"sv; });
+    VERIFY(row != results.end());
+    EXPECT_EQ(row->source, WebView::AutocompleteSuggestionSource::Bookmark);
+    EXPECT_EQ(row->history_visit_count, 7);
+    EXPECT_EQ(row->history_decayed_visit_score, 2.5);
+}

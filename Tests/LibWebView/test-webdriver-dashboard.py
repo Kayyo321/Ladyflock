@@ -1410,6 +1410,320 @@ def test_graphical_search_box_engine_icon(webdriver_binary):
                 process.wait()
 
 
+# Sends one request through the board's own bridge message and resolves with the browser's reply, so the test reads the
+# exact payload the widgets receive.
+DASH_REQUEST = """
+const [method, params, done] = arguments;
+const requestId = 900000 + Math.floor(Math.random() * 100000);
+document.addEventListener('WebUIMessage', function listener(event) {
+    if (event.detail.name !== 'dashboardReply' || event.detail.data.requestId !== requestId) return;
+    document.removeEventListener('WebUIMessage', listener);
+    done(event.detail.data);
+});
+window.ladybird.sendMessage('dashboardRequest', { requestId, method, params });
+"""
+
+NERD_PILL_STATE = """
+const pill = document.querySelector('#dashboard-nerd-status');
+if (!pill) return null;
+const rect = pill.getBoundingClientRect();
+return {
+    hidden: pill.classList.contains('hidden'),
+    nerdClass: document.documentElement.classList.contains('is-nerd'),
+    text: pill.textContent,
+    label: pill.getAttribute('aria-label') || '',
+    live: pill.closest('[aria-live]') !== null,
+    width: rect.width,
+    segments: [...pill.querySelectorAll('.dash-nerd-pill-segment')].filter(s => !s.hidden).map(s => s.dataset.segment).join(','),
+    marker: window.__nerdMarker === true,
+};
+"""
+
+
+def test_graphical_nerd_mode(webdriver_binary):
+    """In Nerd Mode the board shows its status pill and enriched payloads live, without a reload, and its two tab lists keep separate handles that fail cleanly once expired."""
+    with tempfile.TemporaryDirectory() as directory:
+        env = os.environ.copy()
+        if os.uname().sysname != "Darwin":
+            env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        process, port = webdriver.launch_webdriver(webdriver_binary, "--profile-path", directory, env=env)
+        session = None
+        try:
+            status, payload, raw = webdriver.request(
+                port, "POST", "/session", {"capabilities": {"alwaysMatch": {"ladybird:headless": False}}}
+            )
+            assert status == 200, raw
+            session = payload["value"]["sessionId"]
+            command(port, session, "window/rect", {"width": 1240, "height": 864})
+
+            def dash_request(method, params=None):
+                return command(port, session, "execute/async", {"script": DASH_REQUEST, "args": [method, params or {}]})
+
+            # 1. Off by default: no pill, no Nerd Mode fields in any payload.
+            command(port, session, "url", {"url": "about:dashboard"})
+            wait_for(port, session, "return document.documentElement.classList.contains('is-ready');")
+            state = wait_for(port, session, NERD_PILL_STATE)
+            assert state["hidden"] and not state["nerdClass"], state
+            command(port, session, "execute/sync", {"script": "window.__nerdMarker = true;", "args": []})
+
+            health = dash_request("health.snapshot")
+            assert health["ok"], health
+            assert health["data"]["nerdMode"] is False, health
+            assert "browserTelemetry" not in health["data"], health
+            assert all("nerd" not in tab for tab in health["data"]["tabs"]), health
+            status_reply = dash_request("nerd.status")
+            assert status_reply["ok"] and status_reply["data"] == {"nerdMode": False}, status_reply
+
+            status, payload, raw = webdriver.request(port, "GET", f"/session/{session}/window")
+            assert status == 200, raw
+            dash_handle = payload["value"]
+
+            # 2. Turn Nerd Mode on from Settings in a second tab; the board changes without reloading.
+            settings_handle = command(port, session, "window/new", {"type": "tab"})["handle"]
+            command(port, session, "window", {"handle": settings_handle})
+            command(port, session, "url", {"url": "about:settings"})
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode') !== null;")
+            command(
+                port,
+                session,
+                "execute/sync",
+                {"script": "const s = document.querySelector('#enable-nerd-mode'); if (!s.checked) s.click();", "args": []},
+            )
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode').checked;")
+
+            command(port, session, "window", {"handle": dash_handle})
+            # The board's figures are asked for only while it is shown.
+            wait_for(port, session, "return !document.hidden;")
+            state = wait_for(
+                port,
+                session,
+                NERD_PILL_STATE.replace("return {", "if (pill.classList.contains('hidden')) return null; return {"),
+            )
+            assert state["nerdClass"] and state["marker"], state
+            # The pill is named for screen readers but is no live region, so its 2 s updates are never announced.
+            assert not state["live"], state
+
+            # 3. The browser summary arrives once the shown board asks for it, scoped to the default session.
+            state = wait_for(
+                port,
+                session,
+                NERD_PILL_STATE.replace("return {", "if (!/\\d+ procs/.test(pill.textContent)) return null; return {"),
+                timeout=20.0,
+            )
+            assert "Open Task Manager" in state["label"], state
+            status_reply = dash_request("nerd.status")
+            assert status_reply["ok"], status_reply
+            telemetry = status_reply["data"]["browserTelemetry"]
+            assert telemetry["totalProcessCount"] > 0 and telemetry["totalMemoryBytes"] > 0, telemetry
+            assert telemetry["taskManagerLinks"] is True, telemetry
+            assert telemetry["tabs"]["loaded"] >= 2, telemetry
+            assert any(entry["type"] == "WebContent" for entry in telemetry["byProcessType"]), telemetry
+
+            # The pill keeps its width as its figures change. A segment can join once its figure is first measured (the
+            # display's refresh rate arrives with the first frame summary), so widths are compared per set of segments.
+            widths = {}
+            for _ in range(4):
+                sample = command(port, session, "execute/sync", {"script": NERD_PILL_STATE, "args": []})
+                widths.setdefault(sample["segments"], set()).add(round(sample["width"]))
+                time.sleep(2.1)
+            assert all(len(w) == 1 for w in widths.values()), widths
+
+            # A screen reader reads a focused control's name again whenever it changes, so the focused pill's name holds
+            # through its updates and catches up as focus leaves. The marker name shows whether an update replaced it.
+            command(
+                port,
+                session,
+                "execute/sync",
+                {
+                    "script": "const p = document.querySelector('#dashboard-nerd-status'); p.focus(); p.setAttribute('aria-label', 'held');",
+                    "args": [],
+                },
+            )
+            time.sleep(4.5)
+            held = command(
+                port,
+                session,
+                "execute/sync",
+                {"script": "const p = document.querySelector('#dashboard-nerd-status'); return [p.matches(':focus'), p.getAttribute('aria-label')];", "args": []},
+            )
+            assert held == [True, "held"], held
+            command(port, session, "execute/sync", {"script": "document.querySelector('#dashboard-nerd-status').blur();", "args": []})
+            state = command(port, session, "execute/sync", {"script": NERD_PILL_STATE, "args": []})
+            assert "Open Task Manager" in state["label"] and state["label"] != "held", state
+
+            # 4. Rows carry their Nerd Mode figures, and the page is never given a process's child ID.
+            health = dash_request("health.snapshot")
+            assert health["ok"] and health["data"]["nerdMode"] is True, health
+            assert "browserTelemetry" in health["data"], health
+            rows = health["data"]["tabs"]
+            assert rows and all("nerd" in tab for tab in rows), rows
+            assert all("childId" not in tab["nerd"] for tab in rows), rows
+            settings_row = next(tab for tab in rows if tab["url"].startswith("about:settings"))
+
+            tabs = dash_request("tabs.list")
+            assert tabs["ok"], tabs
+            listed = [tab for win in tabs["data"]["windows"] for tab in win["tabs"]]
+            assert all("nerd" in tab for tab in listed), listed
+            settings_listed = next(tab for tab in listed if tab["url"].startswith("about:settings"))
+
+            # 5. Each list keeps its own handles: refreshing one never expires the other's. Without a click the action
+            #    is refused for want of user interaction, which shows the handle itself was still good.
+            assert dash_request("health.snapshot")["ok"]
+            focus = dash_request("tabs.focus", {"handle": settings_listed["handle"]})
+            assert not focus["ok"] and not focus.get("stale"), focus
+            assert dash_request("tabs.list")["ok"]
+            discard = dash_request("health.discardTab", {"handle": settings_row["handle"]})
+            assert not discard["ok"] and not discard.get("stale"), discard
+            # A handle from one list is not one of the other's.
+            crossed = dash_request("health.discardTab", {"handle": settings_listed["handle"]})
+            assert not crossed["ok"] and crossed.get("stale"), crossed
+            bogus = dash_request("health.openProcess", {"handle": "health:0:0"})
+            assert not bogus["ok"] and bogus.get("stale"), bogus
+
+            # Closing the tab expires both of its handles cleanly.
+            command(port, session, "window", {"handle": settings_handle})
+            webdriver.request(port, "DELETE", f"/session/{session}/window")
+            command(port, session, "window", {"handle": dash_handle})
+            gone = dash_request("tabs.focus", {"handle": settings_listed["handle"]})
+            assert not gone["ok"] and gone.get("stale"), gone
+            gone = dash_request("health.openProcess", {"handle": settings_row["handle"]})
+            assert not gone["ok"] and gone.get("stale"), gone
+
+            # 6. Turning Nerd Mode off restores the plain board, still without a reload.
+            settings_handle = command(port, session, "window/new", {"type": "tab"})["handle"]
+            command(port, session, "window", {"handle": settings_handle})
+            command(port, session, "url", {"url": "about:settings"})
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode')?.checked === true;")
+            command(port, session, "execute/sync", {"script": "document.querySelector('#enable-nerd-mode').click();", "args": []})
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode').checked === false;")
+            command(port, session, "window", {"handle": dash_handle})
+            state = wait_for(
+                port,
+                session,
+                NERD_PILL_STATE.replace("return {", "if (!pill.classList.contains('hidden')) return null; return {"),
+            )
+            assert not state["nerdClass"] and state["marker"], state
+            assert dash_request("nerd.openTaskManager")["ok"] is False
+
+            print("PASS: Dashboard Nerd Mode shows live scoped figures and keeps separate, revalidated handles")
+        finally:
+            if session:
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def test_graphical_process_link_across_renderer_exit(webdriver_binary):
+    """A Task Manager link the board handed out before a tab's renderer exited never reaches the process that replaced it."""
+    with tempfile.TemporaryDirectory() as directory:
+        env = os.environ.copy()
+        if os.uname().sysname != "Darwin":
+            env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        process, port = webdriver.launch_webdriver(webdriver_binary, "--profile-path", directory, env=env)
+        session = None
+        try:
+            status, payload, raw = webdriver.request(
+                port,
+                "POST",
+                "/session",
+                {"capabilities": {"alwaysMatch": {"ladybird:headless": False, "ladybird:enableTestHooks": True}}},
+            )
+            assert status == 200, raw
+            session = payload["value"]["sessionId"]
+
+            def dash_request(method, params=None):
+                return command(port, session, "execute/async", {"script": DASH_REQUEST, "args": [method, params or {}]})
+
+            # A tab whose renderer will exit, then the board, then Nerd Mode on from Settings.
+            command(port, session, "url", {"url": "data:text/html,<title>Renderer exit</title>page"})
+            wait_for(port, session, "return document.title === 'Renderer exit';")
+            status, payload, raw = webdriver.request(port, "GET", f"/session/{session}/window")
+            assert status == 200, raw
+            page_handle = payload["value"]
+
+            settings_handle = command(port, session, "window/new", {"type": "tab"})["handle"]
+            command(port, session, "window", {"handle": settings_handle})
+            command(port, session, "url", {"url": "about:settings"})
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode') !== null;")
+            command(
+                port,
+                session,
+                "execute/sync",
+                {"script": "const s = document.querySelector('#enable-nerd-mode'); if (!s.checked) s.click();", "args": []},
+            )
+            wait_for(port, session, "return document.querySelector('#enable-nerd-mode').checked;")
+
+            dash_handle = command(port, session, "window/new", {"type": "tab"})["handle"]
+            command(port, session, "window", {"handle": dash_handle})
+            command(port, session, "url", {"url": "about:dashboard"})
+            wait_for(port, session, "return document.documentElement.classList.contains('is-ready');")
+
+            def page_row():
+                health = dash_request("health.snapshot")
+                assert health["ok"] and health["data"]["nerdMode"] is True, health
+                return next((tab for tab in health["data"]["tabs"] if tab["title"] == "Renderer exit"), None)
+
+            deadline = time.monotonic() + 20
+            row = page_row()
+            while row is None or row.get("nerd", {}).get("pid") is None:
+                assert time.monotonic() < deadline, f"The board never showed the tab's renderer: {row}"
+                time.sleep(0.5)
+                row = page_row()
+            old_handle = row["handle"]
+            old_pid = row["nerd"]["pid"]
+
+            # Before the exit the handle is good: without a click the action is refused for want of user interaction.
+            before = dash_request("health.openProcess", {"handle": old_handle})
+            assert not before["ok"] and not before.get("stale"), before
+
+            # The tab's renderer exits, and loading the tab again gives it a new one.
+            command(port, session, "window", {"handle": page_handle})
+            command(port, session, "ladybird/crash-current-page", {})
+            time.sleep(1)
+            command(port, session, "url", {"url": "data:text/html,<title>Renderer exit</title>again"})
+            wait_for(port, session, "return document.title === 'Renderer exit';")
+
+            command(port, session, "window", {"handle": dash_handle})
+            after = dash_request("health.openProcess", {"handle": old_handle})
+            assert not after["ok"] and after.get("stale"), after
+
+            # Once the tab has been shown again, the board's next row describes the new renderer. The row's handle names
+            # the tab, so it is good again, and is bound to the new renderer's child ID rather than the old one.
+            command(port, session, "window", {"handle": page_handle})
+            wait_for(port, session, "return !document.hidden;")
+            command(port, session, "window", {"handle": dash_handle})
+            deadline = time.monotonic() + 20
+            row = page_row()
+            while row is None or row.get("nerd", {}).get("pid") in (None, old_pid):
+                assert time.monotonic() < deadline, f"The board never showed the tab's new renderer: {row}"
+                time.sleep(0.5)
+                row = page_row()
+            assert row["nerd"]["canOpenProcess"] is True, row
+            fresh = dash_request("health.openProcess", {"handle": row["handle"]})
+            assert not fresh["ok"] and not fresh.get("stale"), fresh
+
+            print("PASS: A process link from before a renderer exit is refused as stale")
+        finally:
+            if session:
+                try:
+                    webdriver.request(port, "DELETE", f"/session/{session}")
+                except Exception:
+                    pass
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("webdriver_binary")
@@ -1420,6 +1734,8 @@ def main():
         test_graphical_dashboard_end_to_end(args.webdriver_binary)
         test_graphical_image_widget(args.webdriver_binary)
         test_graphical_search_box_engine_icon(args.webdriver_binary)
+        test_graphical_nerd_mode(args.webdriver_binary)
+        test_graphical_process_link_across_renderer_exit(args.webdriver_binary)
 
 
 if __name__ == "__main__":

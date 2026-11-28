@@ -14,10 +14,13 @@
 #include <AK/TypeCasts.h>
 #include <LibCore/BrowserVersion.h>
 #include <LibCore/EventLoop.h>
+#include <LibPrivacy/Identity/Types.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
+#include <UI/Qt/NerdOverlayPill.h>
+#include <UI/Qt/NerdWindowPresentation.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
@@ -533,6 +536,7 @@ void BrowserWindow::initialize_application_actions()
     addAction(application.open_inspector_console_action());
     addAction(application.toggle_bookmark_bar_action());
     addAction(application.toggle_sidebar_action());
+    addAction(application.toggle_nerd_mode_action());
     addAction(application.open_location_action());
     addAction(application.navigate_back_action());
     addAction(application.navigate_forward_action());
@@ -610,6 +614,7 @@ void BrowserWindow::initialize_ladybird_menu()
     m_ladybird_menu_zoom_row = new MenuZoomRow(*m_ladybird_menu, *application.zoom_out_action(), *application.reset_zoom_action(), *application.zoom_in_action(), toolbar().zoom_level_action());
     m_ladybird_menu->addAction(m_ladybird_menu_zoom_row);
     m_ladybird_menu->addAction(application.find_in_page_action());
+    m_ladybird_menu->addAction(application.toggle_nerd_mode_action());
     m_ladybird_menu->addSeparator();
 
     m_ladybird_menu->addAction(application.open_settings_action());
@@ -819,6 +824,10 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
             .favicon = entry.has_value() && entry->favicon_png.has_value() ? favicon_from_png(entry->favicon_png->bytes(), TAB_ICON_SIZE) : QIcon {},
             .history = {},
             .discarded_tab_state_id = {},
+            // NB: A restored tab loads in a new view, and the Hub opens every new view of a window that is not private
+            //     in the default identity (WebView::Application::session_for_new_view()). So that is the tab's scope
+            //     before it loads, as it is after.
+            .identity_id = m_is_private == WebView::IsPrivate::No ? MUST(String::from_utf8(Privacy::DEFAULT_IDENTITY_ID)) : Optional<String> {},
         };
         auto* tab = new Tab(this, AK::move(deferred_tab));
         tab->set_pinned(restored.pinned);
@@ -1344,6 +1353,7 @@ void BrowserWindow::discard_tab(Tab& tab)
         .favicon = tab.favicon(),
         .history = tab.view().session_history_snapshot(),
         .discarded_tab_state_id = discarded_tab_state_id,
+        .identity_id = tab.view().identity_id(),
     };
     auto* discarded_tab = new Tab(this, AK::move(deferred_tab));
     discarded_tab->set_needs_attention(tab.needs_attention());
@@ -2295,6 +2305,48 @@ void BrowserWindow::resizeEvent(QResizeEvent* event)
     });
 
     report_session_window_geometry();
+
+    // NB: The page takes its new size once the window's layout has run, so the readout waits for that.
+    if (event->oldSize().isValid() && event->oldSize() != event->size() && !m_viewport_readout_update_pending && Application::settings().nerd_mode()) {
+        m_viewport_readout_update_pending = true;
+        QTimer::singleShot(0, this, [this] { update_viewport_readout(); });
+    }
+}
+
+static constexpr int VIEWPORT_READOUT_INSET = 12;
+static constexpr int VIEWPORT_READOUT_FADE_DELAY_MS = 600;
+
+void BrowserWindow::update_viewport_readout()
+{
+    m_viewport_readout_update_pending = false;
+    auto hide_readout = [this] {
+        if (m_viewport_readout)
+            m_viewport_readout->hide_now();
+    };
+    if (!Application::settings().nerd_mode() || !isVisible() || isMinimized() || !m_current_tab || !m_current_tab->is_loaded()) {
+        hide_readout();
+        return;
+    }
+    auto& view = m_current_tab->view();
+    if (!view.isVisible() || view.width() <= 0 || view.height() <= 0) {
+        hide_readout();
+        return;
+    }
+
+    auto ratio = view.device_pixel_ratio();
+    NerdViewportReadout readout;
+    readout.css_size = nerd_css_size({ view.width(), view.height() }, view.zoom_level());
+    readout.device_size = { static_cast<int>(view.width() * ratio + 0.5), static_cast<int>(view.height() * ratio + 0.5) };
+    readout.device_pixel_ratio = ratio;
+    if (m_screen_observer) {
+        readout.refresh_rate = m_screen_observer->refresh_rate();
+        readout.shows_high_dynamic_range = m_screen_observer->screen_shows_high_dynamic_range();
+    }
+
+    if (!m_viewport_readout)
+        m_viewport_readout = new NerdOverlayPill(*this);
+    m_viewport_readout->show_text(qstring_from_ak_string(nerd_viewport_readout_text(readout)), view.mapToGlobal(QPoint(VIEWPORT_READOUT_INSET, VIEWPORT_READOUT_INSET)));
+    m_viewport_readout->fade_out_after(VIEWPORT_READOUT_FADE_DELAY_MS);
 }
 
 void BrowserWindow::changeEvent(QEvent* event)

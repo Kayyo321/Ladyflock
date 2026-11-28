@@ -9,6 +9,7 @@
 #include <AK/ByteString.h>
 #include <AK/Function.h>
 #include <AK/Platform.h>
+#include <AK/Time.h>
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <LibCore/Forward.h>
@@ -22,6 +23,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/ProcessSnapshot.h>
+#include <LibWebView/TabNerdStats.h>
 #include <LibWebView/UpdateCheck.h>
 #include <UI/Qt/ApplicationActions.h>
 #include <UI/Qt/BrowserWindow.h>
@@ -40,8 +42,10 @@ namespace Ladybird {
 class WebUIPages;
 
 class Bookmarks;
+class BrowserTelemetry;
 class CompositorLayersWindow;
 class ProcessManagerWindow;
+struct NerdScope;
 class SoftwareUpdater;
 class WebContentView;
 
@@ -151,6 +155,9 @@ public:
     void restart_private_browsing_session();
     void focus_location_editor();
     void show_process_manager();
+    // Shows the Task Manager with the process of the given child ID selected, for a link from a surface in the given
+    // scope. The Task Manager checks the scope and that the process still runs, and says so where it cannot select it.
+    void show_process_in_task_manager(u64 child_id, NerdScope const& requester);
     void set_shows_compositor_layers(bool);
     // Asks every window's pages if they may unload, one window at a time. Once all of them agree, it confirms stopping
     // the downloads and quits; if a page refuses or the downloads are kept, the quit is canceled and no window closes.
@@ -159,7 +166,17 @@ public:
     ByteString const& data_directory() const { return m_data_directory; }
     bool uses_sql_database() const { return m_uses_sql_database; }
     bool profile_is_temporary() const { return m_profile_is_temporary; }
+    // For about:version's Nerd Diagnostics: the profile, how pages are painted now, and the GPU the windows present on.
+    ByteString const& profile_identifier() const { return m_profile_identifier; }
+    ByteString const& config_directory() const { return m_config_directory; }
+    bool gpu_painting_enabled() const { return m_gpu_painting_enabled; }
+    Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device() const { return platform_presentation_gpu_device(); }
     Privacy::NetworkMode privacy_network_mode() const { return m_privacy_network_mode; }
+    // The limit each WebContent process is held to, --web-content-memory-limit included, or 0 for none.
+    u64 web_content_memory_limit_bytes() const { return m_web_content_memory_limit_bytes; }
+    // The browser-wide Nerd Mode summary, whose browser_telemetry_changed() signal surfaces watch.
+    static BrowserTelemetry& browser_telemetry();
+    void did_receive_browser_telemetry(WebView::BrowserTelemetrySnapshot);
     URL::URL effective_new_tab_page_url() const;
     static bool is_configured_new_tab_url(URL::URL const&);
     BrowserWindow* window_of_view_id(u64 view_id) const { return window_of_view(view_id); }
@@ -224,6 +241,7 @@ public:
     QAction* open_inspector_console_action();
     QAction* toggle_bookmark_bar_action();
     QAction* toggle_sidebar_action();
+    QAction* toggle_nerd_mode_action();
     QAction* open_location_action();
     QAction* navigate_back_action();
     QAction* navigate_forward_action();
@@ -315,6 +333,7 @@ private:
     virtual bool supports_system_menu_bar() const override;
     virtual bool supports_vertical_tabs() const override { return true; }
     virtual bool supports_new_tab_dashboard() const override { return true; }
+    virtual bool supports_address_bar_position() const override { return true; }
     virtual bool supports_client_side_window_decorations() const override
     {
 #if defined(AK_OS_MACOS)
@@ -360,11 +379,20 @@ private:
     bool m_gpu_painting_enabled { true };
     bool m_cpu_painting_bar_dismissed { false };
     Privacy::NetworkMode m_privacy_network_mode { Privacy::NetworkMode::Allow };
+    u64 m_web_content_memory_limit_bytes { 0 };
 
 #ifdef LADYBIRD_HUB_IN_OWN_PROCESS
     ErrorOr<void> connect_to_hub(Main::Arguments const&);
     Hub::UIInfo current_ui_info() const;
     Vector<WebView::ProcessSnapshot> process_snapshots();
+    // This process's own figures, measured since the sampler's last reading. Each consumer has a sampler of its own, so
+    // that one's readings never shorten the interval of another's CPU.
+    struct UIProcessSampler {
+        Core::Platform::ProcessStatistics statistics;
+        // When the last reading was taken, which the next one's CPU is measured from.
+        Optional<MonotonicTime> last_reading_at;
+    };
+    WebView::ProcessTelemetryReading ui_process_reading(UIProcessSampler&);
 
     // NB: QApplication holds on to these by reference, so they must live as long as it does.
     Main::Arguments m_arguments_for_qt;
@@ -372,7 +400,9 @@ private:
     Core::EventLoop* m_event_loop { nullptr };
     WebView::BrowserOptions m_browser_options;
     Optional<int> m_exit_status_if_done;
-    Core::Platform::ProcessStatistics m_ui_process_statistics;
+    // The Task Manager's and the browser summary's, which sample at their own times.
+    UIProcessSampler m_ui_process_sampler_for_task_manager;
+    UIProcessSampler m_ui_process_sampler_for_summary;
 #    if defined(AK_OS_MACOS)
     OwnPtr<Core::TimeZoneWatcher> m_time_zone_watcher;
 #    endif
@@ -438,6 +468,8 @@ private:
     bool m_installation_replaced { false };
     bool m_profile_is_temporary { false };
     ByteString m_data_directory;
+    ByteString m_config_directory;
+    ByteString m_profile_identifier;
     bool m_uses_sql_database { false };
     RestartCommand m_restart_command;
 

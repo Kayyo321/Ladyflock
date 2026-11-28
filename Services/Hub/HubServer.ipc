@@ -23,6 +23,7 @@
 #include <LibWebCommon/Page/SpellingError.h>
 #include <LibWebCommon/Page/WritingSuggestion.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/WebView/NerdStats.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/HistoryVisitTransition.h>
 #include <LibWebView/MicrophoneAuthorizer.h>
@@ -254,7 +255,8 @@ endpoint HubServer
     cancel_download(u64 id) =|
     pause_download(u64 id) =|
     resume_download(u64 id) =|
-    prune_inactive_downloads(WebView::IsPrivate is_private) =|
+    // Only the downloads of that identity: an empty one, or "default", is the default identity, or the private one.
+    prune_inactive_downloads_of_identity(WebView::IsPrivate is_private, String identity_id) =|
     pause_active_downloads() =|
     cancel_unresumable_downloads() =|
     active_view_changed(Optional<u64> view_id) =|
@@ -280,6 +282,13 @@ endpoint HubServer
     view_set_window_position(u64 view_id, Gfx::IntPoint position) =|
     view_set_window_size(u64 view_id, Gfx::IntSize size) =|
     view_set_system_visibility_state(u64 view_id, Web::HTML::VisibilityState visibility_state) =|
+    // What the UI's Nerd Mode surfaces want, browser-wide: the tab statistics and the browser summary. The legacy debug
+    // monitor's own demand is the Hub's setting and is not part of this.
+    set_nerd_stats_demand(WebView::NerdStatsDemand demand) =|
+    // What the UI wants for one view, which it asks only while a surface shows it: both panes of a visible split view
+    // ask. Every change starts a new collection with a generation the UI mints, so that samples of the old one are
+    // dropped. A demand of None ends the collection.
+    view_set_nerd_stats_demand(u64 view_id, WebView::NerdStatsDemand demand, u64 generation) =|
     view_set_pinned(u64 view_id, bool pinned) =|
     // The split view IDs of tabs whose membership changed, in strip order, as one batch.
     view_set_split_view_ids(Vector<u64> view_ids, Vector<i64> split_view_ids) =|

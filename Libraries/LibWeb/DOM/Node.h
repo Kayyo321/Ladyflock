@@ -383,7 +383,15 @@ public:
     bool is_closed_shadow_hidden_from(Node const&) const;
 
     bool is_connected() const { return m_is_connected; }
-    void set_is_connected(bool is_connected) { m_is_connected = is_connected; }
+    // Every change of the connected flag after construction goes through here, which is what lets a document count
+    // its connected nodes as they come and go (see Document::start_counting_connected_nodes()).
+    void set_is_connected(bool is_connected)
+    {
+        if (m_is_connected == is_connected)
+            return;
+        m_is_connected = is_connected;
+        did_change_connectedness();
+    }
 
     // The generation of this node's child list in which its element children's child indices hold. A new one begins
     // whenever an element child moves relative to the element children after it.
@@ -720,6 +728,7 @@ protected:
     static Optional<Utf16View> first_valid_id(Utf16View, Document const&);
 
 private:
+    void did_change_connectedness();
     void run_node_iterator_pre_removing_steps();
     bool schedule_list_item_renumber_for_removal();
     void report_removal_to_style_engine(Node& parent);

@@ -45,10 +45,10 @@ void RequestControlClient::die()
     }
 }
 
-void RequestControlClient::network_usage(Vector<NetworkUsage> usage, u64 interval_microseconds)
+void RequestControlClient::network_usage(Vector<NetworkUsage> usage, u64 interval_microseconds, u64 generation)
 {
     if (on_network_usage)
-        on_network_usage(move(usage), interval_microseconds);
+        on_network_usage(move(usage), interval_microseconds, generation);
 }
 
 void RequestControlClient::rejected_self_signed_certificate(ByteString host, u16 port, ByteString fingerprint)

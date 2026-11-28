@@ -270,19 +270,26 @@ void ConnectionFromClient::begin_hosting_navigable(Web::PageId page_id, Web::HTM
         // The container can have destroyed the navigable before the request arrived.
         if (auto navigable = Web::HTML::remote_navigable_with_id(page->page(), navigable_id); navigable && !navigable->has_been_destroyed())
             page->page().begin_hosting(navigable_id, current_history_entry);
+        // Nerd Mode samples a page only while it is visible and hosts the tab's top-level traversable.
+        page->update_renderer_nerd_stats_sampling(PageClient::SampleRendererNerdStatsNow::No);
     }
 }
 
 void ConnectionFromClient::discard_provisional_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id)
 {
-    if (auto page = this->page(page_id); page.has_value())
+    if (auto page = this->page(page_id); page.has_value()) {
         page->page().discard_provisional_navigable(navigable_id);
+        // The tab's stand-in can have been the page's traversable.
+        page->update_renderer_nerd_stats_sampling(PageClient::SampleRendererNerdStatsNow::No);
+    }
 }
 
 void ConnectionFromClient::stop_hosting_navigable(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::ReplicatedNavigableState replicated_state)
 {
     if (auto page = this->page(page_id); page.has_value()) {
         page->page().stop_hosting(navigable_id, move(replicated_state));
+        // A page that no longer hosts the tab's top-level traversable lets go of the document Nerd Mode counted there.
+        page->update_renderer_nerd_stats_sampling(PageClient::SampleRendererNerdStatsNow::No);
         page->page().client().request_frame();
     }
 }
@@ -4927,8 +4934,17 @@ void ConnectionFromClient::blob_url_entry_removed(Utf16String url)
 
 void ConnectionFromClient::set_system_visibility_state(Web::PageId page_id, Web::HTML::VisibilityState system_visibility_state)
 {
-    if (auto page = this->page(page_id); page.has_value())
+    if (auto page = this->page(page_id); page.has_value()) {
         page->page().set_system_visibility_state(system_visibility_state);
+        // Nerd Mode samples a page only while it is visible.
+        page->update_renderer_nerd_stats_sampling();
+    }
+}
+
+void ConnectionFromClient::set_nerd_stats_enabled(Web::PageId page_id, WebView::NerdStatsDemand demand, u64 generation)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->set_nerd_stats_enabled(demand, generation);
 }
 
 void ConnectionFromClient::set_browsing_context_group(Web::PageId page_id, u64 browsing_context_group_id)

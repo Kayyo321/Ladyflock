@@ -68,6 +68,7 @@
 #include <LibWebCommon/WebView/DictionaryLookup.h>
 #include <LibWebCommon/Permissions/Permissions.h>
 #include <LibWebCommon/WebView/Geolocation.h>
+#include <LibWebCommon/WebView/NerdStats.h>
 #include <LibWebCommon/WebView/PageInfo.h>
 #include <LibWebCommon/WebView/StorageSetResult.h>
 
@@ -307,6 +308,10 @@ endpoint WebContentServer routed by Web::PageId page_id
     did_delete_all_cookies(Web::PageId page_id, u64 request_id) =|
 
     set_system_visibility_state(Web::PageId page_id, Web::HTML::VisibilityState system_visibility_state) =|
+    // Starts, changes or ends (with None) the page's Nerd Mode collection: only the Renderer and Navigation kinds
+    // concern a renderer. The page samples its renderer figures only while it is visible, and every sample carries the
+    // generation given here, which the browser mints for each collection.
+    set_nerd_stats_enabled(Web::PageId page_id, WebView::NerdStatsDemand demand, u64 generation) =|
     update_visibility_state(Web::PageId page_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::VisibilityState visibility_state) =|
 
     did_open_dialog_in_another_process(Web::PageId page_id, Web::PendingDialog dialog, Utf16String message) =|

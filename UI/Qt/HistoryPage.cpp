@@ -7,6 +7,7 @@
 #include <AK/Base64.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <AK/Time.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/HistoryStore.h>
 #include <UI/Qt/Application.h>
@@ -34,7 +35,17 @@ static Optional<String> site_key_for_entry(WebView::HistoryEntry const& entry)
     return MUST(String::from_utf8(parsed_url->serialized_host()));
 }
 
-static JsonObject serialize_history_entry(WebView::HistoryEntry const& entry)
+// NB: The store keeps 0 for a time that never happened, such as the last direct visit to a page only ever reached by
+//     links. The page leaves such a time out rather than show 1970.
+static JsonValue optional_time(UnixDateTime time)
+{
+    auto milliseconds = time.milliseconds_since_epoch();
+    if (milliseconds <= 0)
+        return {};
+    return milliseconds;
+}
+
+JsonObject serialize_history_entry_for_page(WebView::HistoryEntry const& entry)
 {
     String favicon_base64_png;
     if (entry.favicon_png.has_value()) {
@@ -49,13 +60,30 @@ static JsonObject serialize_history_entry(WebView::HistoryEntry const& entry)
     serialized.set("visitCount"sv, entry.visit_count);
     serialized.set("lastVisitedTime"sv, entry.last_visited_time.milliseconds_since_epoch());
     serialized.set("siteKey"sv, site_key_for_entry(entry).value_or(String {}));
+
+    serialized.set("directVisitCount"sv, entry.direct_visit_count);
+    serialized.set("decayedVisitScore"sv, entry.decayed_visit_score);
+    serialized.set("decayedDirectScore"sv, entry.decayed_direct_score);
+    serialized.set("lastQualifyingVisitTime"sv, optional_time(entry.last_qualifying_visit_time));
+    serialized.set("lastDirectVisitTime"sv, optional_time(entry.last_direct_visit_time));
+    serialized.set("scoreUpdatedAt"sv, optional_time(entry.score_updated_at));
     return serialized;
 }
 
-HistoryPage::HistoryPage(u64 web_ui_id, WebView::IsPrivate is_private)
-    : WebUIPage(web_ui_id)
-    , m_is_private(is_private)
+HistoryPage::HistoryPage(Hub::WebUIPageContext const& context)
+    : WebUIPage(context.web_ui_id)
+    , m_context(context)
 {
+}
+
+bool HistoryPage::may_show_history(Hub::WebUIPageContext const& context)
+{
+    return context.is_private == WebView::IsPrivate::No && context.persists_history;
+}
+
+WebView::HistoryStore& HistoryPage::history_store() const
+{
+    return Application::history_store_for_identity(m_context.identity_id, m_context.persists_history);
 }
 
 void HistoryPage::received_message(String const& name, JsonValue const& data)
@@ -85,10 +113,18 @@ void HistoryPage::load_history_entries(JsonValue const& data)
     else
         limit = DEFAULT_HISTORY_PAGE_SIZE;
 
-    // NB: A private window keeps no history, so its page shows none of the normal windows' history.
     Vector<WebView::HistoryEntry> entries;
-    if (m_is_private == WebView::IsPrivate::No)
-        entries = Application::history_store().list_entries(query, offset, *limit + 1);
+    Optional<StringView> storage_backend;
+    Optional<AK::Duration> query_time;
+    if (may_show_history(m_context)) {
+        auto& store = history_store();
+        storage_backend = store.storage_backend_name();
+
+        auto started_at = MonotonicTime::now();
+        entries = store.list_entries(query, offset, *limit + 1);
+        query_time = MonotonicTime::now() - started_at;
+    }
+
     auto has_more = entries.size() > *limit;
     if (has_more)
         entries.resize(*limit);
@@ -96,7 +132,7 @@ void HistoryPage::load_history_entries(JsonValue const& data)
     JsonArray serialized_entries;
     serialized_entries.ensure_capacity(entries.size());
     for (auto const& entry : entries)
-        serialized_entries.must_append(serialize_history_entry(entry));
+        serialized_entries.must_append(serialize_history_entry_for_page(entry));
 
     JsonObject result;
     result.set("requestId"sv, request_id);
@@ -105,12 +141,19 @@ void HistoryPage::load_history_entries(JsonValue const& data)
     result.set("hasMore"sv, has_more);
     result.set("entries"sv, move(serialized_entries));
 
+    // NB: A private page asks no store, so it has no backend or timing to show.
+    if (storage_backend.has_value())
+        result.set("storageBackend"sv, *storage_backend);
+    if (query_time.has_value())
+        result.set("queryTimeMs"sv, static_cast<double>(query_time->to_microseconds()) / 1000.0);
+    include_nerd_mode(result);
+
     send_message("loadHistoryEntries"_string, move(result));
 }
 
 void HistoryPage::remove_history_entry(JsonValue const& data)
 {
-    if (m_is_private == WebView::IsPrivate::Yes || !data.is_object())
+    if (!may_show_history(m_context) || !data.is_object())
         return;
 
     auto url = data.as_object().get_string("url"sv);
@@ -123,12 +166,12 @@ void HistoryPage::remove_history_entry(JsonValue const& data)
 
     // NB: What was typed to reach a bookmarked page stays, so the omnibox keeps offering it.
     auto remove_engagements = Application::bookmark_store().is_bookmarked(*parsed_url) ? WebView::RemoveHistoryEntryEngagements::No : WebView::RemoveHistoryEntryEngagements::Yes;
-    Application::history_store().remove_entry_for_url(*parsed_url, remove_engagements);
+    history_store().remove_entry_for_url(*parsed_url, remove_engagements);
 }
 
 void HistoryPage::forget_history_site(JsonValue const& data)
 {
-    if (m_is_private == WebView::IsPrivate::Yes || !data.is_object())
+    if (!may_show_history(m_context) || !data.is_object())
         return;
 
     auto url = data.as_object().get_string("url"sv);
@@ -139,7 +182,7 @@ void HistoryPage::forget_history_site(JsonValue const& data)
     if (!parsed_url.has_value())
         return;
 
-    Application::history_store().remove_entries_for_same_site(*parsed_url);
+    history_store().remove_entries_for_same_site(*parsed_url);
 }
 
 }

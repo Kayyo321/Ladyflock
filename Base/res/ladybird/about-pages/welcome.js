@@ -15,6 +15,7 @@ const tabLayoutInputs = document.querySelectorAll('input[name="tab-layout"]');
 const colorThemeInputs = document.querySelectorAll('input[name="color-theme"]');
 const enableContentBlocking = document.querySelector("#enable-content-blocking");
 const enableUpdateChecks = document.querySelector("#enable-update-checks");
+const enableNerdMode = document.querySelector("#enable-nerd-mode");
 const defaultBrowser = document.querySelector("#default-browser");
 const defaultBrowserLabel = document.querySelector("#default-browser-label");
 const defaultBrowserDescription = document.querySelector("#default-browser-description");
@@ -284,6 +285,7 @@ function initialize() {
 
     enableContentBlocking.checked = settings.contentBlockers.enabled;
     updateUpdateChecks();
+    enableNerdMode.checked = !!settings.nerdMode;
     setupOptions.disabled = false;
     startBrowsing.disabled = false;
 }
@@ -335,6 +337,14 @@ enableUpdateChecks.addEventListener("change", () => {
     ladybird.sendMessage("setUpdateChecksEnabled", enableUpdateChecks.checked);
 });
 
+// Turning on Nerd mode shows its stats in the window around the page at once, before browsing starts.
+enableNerdMode.addEventListener("change", () => {
+    if (!initialized) return;
+    // NB: Keep our copy current, as the settings update for this change can arrive after the next one is made.
+    settings.nerdMode = enableNerdMode.checked;
+    ladybird.sendMessage("setNerdMode", enableNerdMode.checked);
+});
+
 // The system may ask before it changes the default browser, so the button waits for its answer.
 makeDefaultBrowser.addEventListener("click", () => {
     if (!initialized) return;
@@ -379,6 +389,7 @@ document.addEventListener("WebUIMessage", event => {
             if (Object.hasOwn(data, "contentBlockers"))
                 enableContentBlocking.checked = settings.contentBlockers.enabled;
             if (Object.hasOwn(data, "backgroundNetworking")) updateUpdateChecks();
+            if (Object.hasOwn(data, "nerdMode")) enableNerdMode.checked = !!settings.nerdMode;
             if (Object.hasOwn(data, "defaultBrowser")) {
                 defaultBrowserFailure = null;
                 updateDefaultBrowser();

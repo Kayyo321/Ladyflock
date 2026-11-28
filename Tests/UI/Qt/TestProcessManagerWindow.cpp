@@ -19,6 +19,7 @@
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPalette>
@@ -403,4 +404,293 @@ TEST_CASE(site_labels_handle_urls_without_hosts)
     EXPECT_EQ(Ladybird::task_manager_site_label(URL::Parser::basic_parse("about:blank"sv).value()), QString {});
     EXPECT_EQ(Ladybird::task_manager_site_label(URL::Parser::basic_parse("file:///tmp/report.html"sv).value()), QString("report.html"));
     EXPECT_EQ(Ladybird::task_manager_site_label(URL::Parser::basic_parse("data:text/plain,hello"sv).value()), QString("data:"));
+}
+
+// Nerd Mode (NerdMode.md §5.14).
+
+namespace {
+
+struct FakeProcesses {
+    Vector<WebView::ProcessSnapshot> processes;
+
+    WebView::ProcessSnapshot& add(u64 child_id, pid_t pid, WebView::ProcessType type, WebView::IsPrivate is_private = WebView::IsPrivate::No, Optional<u64> view_id = {})
+    {
+        WebView::ProcessSnapshot process;
+        process.child_id = child_id;
+        process.pid = pid;
+        process.type = type;
+        process.is_private = is_private;
+        process.memory_usage_bytes = 10'000'000;
+        if (type == WebView::ProcessType::WebContent) {
+            process.site_url = URL::Parser::basic_parse("https://example.com/"sv);
+            if (view_id.has_value()) {
+                WebView::ProcessTabSnapshot tab;
+                tab.title = "Example"_utf16;
+                tab.page = { .view_id = *view_id, .url = *process.site_url, .kind = WebView::ProcessPageKind::TopLevel };
+                process.tabs.append(move(tab));
+                process.page = WebView::ProcessPageSnapshot { .view_id = *view_id, .url = *process.site_url, .kind = WebView::ProcessPageKind::TopLevel };
+            }
+        }
+        processes.append(move(process));
+        return processes.last();
+    }
+};
+
+}
+
+static Ladybird::ProcessManagerWindow::Source fake_source(FakeProcesses& fake)
+{
+    return {
+        .take_snapshots = [&fake] { return fake.processes; },
+        .end_process = [](u64) { return true; },
+        .favicon_hash = {},
+        .favicon_png = {},
+    };
+}
+
+static Ladybird::ProcessManagerWindow::NerdSource fake_nerd_source(Vector<bool>* interest_changes = nullptr)
+{
+    return {
+        .view_details = [](u64 view_id) -> Optional<Ladybird::ProcessManagerWindow::ViewDetails> {
+            WebView::TabPerformanceStats stats;
+            stats.download_bytes_per_second = 1'000;
+            stats.upload_bytes_per_second = 10;
+            stats.process_count = 1;
+            if (view_id == 7)
+                return Ladybird::ProcessManagerWindow::ViewDetails { .scope = Ladybird::NerdScope::from(WebView::IsPrivate::No, {}), .performance = stats };
+            if (view_id == 8)
+                return Ladybird::ProcessManagerWindow::ViewDetails { .scope = Ladybird::NerdScope::from(WebView::IsPrivate::No, "work"sv), .performance = {} };
+            return {};
+        },
+        .web_content_memory_limit_bytes = 4'000'000'000,
+        .set_wants_tab_statistics = [interest_changes](bool wants) {
+            if (interest_changes)
+                interest_changes->append(wants); },
+        .identity_name = [](StringView identity_id) -> Optional<String> {
+            if (identity_id == "work"sv)
+                return "Work Projects"_string;
+            return {};
+        },
+    };
+}
+
+static QTreeWidgetItem* row_with_child_id(QTreeWidget& tree, u64 child_id)
+{
+    QTreeWidgetItem* found = nullptr;
+    auto visit = [&](auto& self, QTreeWidgetItem* item) -> void {
+        if (item->data(3, Qt::UserRole + 1).isValid() && item->data(3, Qt::UserRole + 1).toULongLong() == child_id)
+            found = item;
+        for (int i = 0; i < item->childCount(); ++i)
+            self(self, item->child(i));
+    };
+    for (int i = 0; i < tree.topLevelItemCount(); ++i)
+        visit(visit, tree.topLevelItem(i));
+    return found;
+}
+
+TEST_CASE(nerd_mode_adds_and_removes_its_columns)
+{
+    Core::EventLoop event_loop;
+    Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(MUST(String::from_utf8(TEST_RESOURCE_ROOT ""sv))));
+    FakeProcesses fake;
+    fake.add(0, 100, WebView::ProcessType::Browser);
+    fake.add(1, 200, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7).memory_usage_bytes = 80'000'000;
+    fake.add(2, 300, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 8);
+    fake.add(3, 400, WebView::ProcessType::WebContent, WebView::IsPrivate::Yes);
+    Vector<bool> interest_changes;
+    Ladybird::ProcessManagerWindow window(fake_source(fake));
+    window.set_nerd_source(fake_nerd_source(&interest_changes));
+    auto* processes = window.findChild<QTreeWidget*>();
+    EXPECT_EQ(processes->columnCount(), 5);
+
+    window.set_nerd_mode(true);
+    // The tab statistics are asked for only while the window shows them.
+    EXPECT(interest_changes.is_empty());
+    window.show();
+    EXPECT_EQ(interest_changes, (Vector<bool> { true }));
+    EXPECT_EQ(processes->columnCount(), 9);
+    EXPECT_EQ(processes->headerItem()->text(5), QString("Child ID"));
+    EXPECT_EQ(processes->headerItem()->text(6), QString("Peak / % Limit"));
+    EXPECT_EQ(processes->headerItem()->text(7), QString("Net"));
+    EXPECT_EQ(processes->headerItem()->text(8), QString("Identity / Session"));
+
+    auto* page = row_with_child_id(*processes, 1);
+    VERIFY(page);
+    EXPECT_EQ(page->text(5), QString("1"));
+    EXPECT(page->text(6).endsWith(QString("(2.0%)")));
+    EXPECT_EQ(page->text(7), QStringLiteral("↓ 1 KB/s  ↑ 10 B/s"));
+    EXPECT_EQ(page->text(8), QString("Default"));
+    EXPECT_EQ(page->child(0)->text(8), QString("Default"));
+
+    // The peak outlasts a lower reading of the same process.
+    auto peak_text = page->text(6);
+    fake.processes[1].memory_usage_bytes = 40'000'000;
+    EXPECT(QMetaObject::invokeMethod(window.findChild<QTimer*>(), "timeout", Qt::DirectConnection));
+    page = row_with_child_id(*processes, 1);
+    EXPECT_EQ(page->text(6), peak_text);
+
+    // A named identity's tab names its identity by the name the user gave it; without its traffic, its process's Net
+    // stays empty, and so does that of the site it shares with the default identity's tab.
+    auto* work_page = row_with_child_id(*processes, 2);
+    VERIFY(work_page);
+    EXPECT_EQ(work_page->text(8), QString("Work Projects"));
+    EXPECT(work_page->text(7).isEmpty());
+    VERIFY(work_page->parent());
+    EXPECT(work_page->parent()->text(7).isEmpty());
+    // A private process is private whatever its views say.
+    EXPECT_EQ(row_with_child_id(*processes, 3)->text(8), QString("Private"));
+    // The browser's own process serves every session, so it names none.
+    EXPECT(row_with_child_id(*processes, 0)->text(8).isEmpty());
+
+    window.set_nerd_mode(false);
+    EXPECT_EQ(processes->columnCount(), 5);
+    EXPECT_EQ(interest_changes, (Vector<bool> { true, false }));
+    window.hide();
+    EXPECT_EQ(interest_changes, (Vector<bool> { true, false }));
+}
+
+TEST_CASE(nerd_site_rows_sum_the_traffic_of_their_tabs)
+{
+    Core::EventLoop event_loop;
+    Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(MUST(String::from_utf8(TEST_RESOURCE_ROOT ""sv))));
+    FakeProcesses fake;
+    fake.add(0, 100, WebView::ProcessType::Browser);
+    fake.add(1, 200, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7);
+    fake.add(2, 300, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7);
+    // Two tabs of one site, each in a process of its own.
+    fake.processes[1].tabs.first().page.view_id = 9;
+    auto nerd_source = fake_nerd_source();
+    nerd_source.view_details = [](u64 view_id) -> Optional<Ladybird::ProcessManagerWindow::ViewDetails> {
+        if (view_id != 7 && view_id != 9)
+            return {};
+        WebView::TabPerformanceStats stats;
+        stats.download_bytes_per_second = view_id == 7 ? 1'000 : 2'000;
+        stats.upload_bytes_per_second = 10;
+        stats.process_count = 1;
+        return Ladybird::ProcessManagerWindow::ViewDetails { .scope = Ladybird::NerdScope::from(WebView::IsPrivate::No, {}), .performance = stats };
+    };
+    Ladybird::ProcessManagerWindow window(fake_source(fake));
+    window.set_nerd_source(move(nerd_source));
+    window.set_nerd_mode(true);
+    window.show();
+    auto* processes = window.findChild<QTreeWidget*>();
+
+    auto* page = row_with_child_id(*processes, 1);
+    VERIFY(page);
+    auto* site = page->parent();
+    VERIFY(site);
+    EXPECT_EQ(site->childCount(), 2);
+    EXPECT_EQ(site->text(7), QStringLiteral("↓ 3 KB/s  ↑ 20 B/s"));
+    EXPECT_EQ(site->text(8), QString("Default"));
+
+    // A site with a frame in another site's tab has traffic counted with that tab, so it shows none of its own.
+    WebView::ProcessFrameSnapshot frame;
+    frame.url = URL::Parser::basic_parse("https://example.com/frame"sv).value();
+    fake.processes[2].frames.append(move(frame));
+    EXPECT(QMetaObject::invokeMethod(window.findChild<QTimer*>(), "timeout", Qt::DirectConnection));
+    page = row_with_child_id(*processes, 1);
+    VERIFY(page && page->parent());
+    EXPECT(page->parent()->text(7).isEmpty());
+}
+
+TEST_CASE(minimized_window_stops_sampling)
+{
+    Core::EventLoop event_loop;
+    Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(MUST(String::from_utf8(TEST_RESOURCE_ROOT ""sv))));
+    FakeProcesses fake;
+    fake.add(0, 100, WebView::ProcessType::Browser);
+    fake.add(1, 200, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7);
+    Vector<bool> interest_changes;
+    Ladybird::ProcessManagerWindow window(fake_source(fake));
+    window.set_nerd_source(fake_nerd_source(&interest_changes));
+    window.set_nerd_mode(true);
+    window.show();
+    auto* timer = window.findChild<QTimer*>();
+    EXPECT(timer->isActive());
+    EXPECT_EQ(interest_changes, (Vector<bool> { true }));
+
+    // A minimized window stays visible to Qt, but shows nothing, so it neither samples nor asks for the tab statistics.
+    window.setWindowState(window.windowState() | Qt::WindowMinimized);
+    EXPECT(window.isVisible());
+    EXPECT(!timer->isActive());
+    EXPECT_EQ(interest_changes, (Vector<bool> { true, false }));
+
+    window.setWindowState(window.windowState() & ~Qt::WindowMinimized);
+    EXPECT(timer->isActive());
+    EXPECT_EQ(interest_changes, (Vector<bool> { true, false, true }));
+
+    window.hide();
+    EXPECT(!timer->isActive());
+    EXPECT_EQ(interest_changes, (Vector<bool> { true, false, true, false }));
+}
+
+TEST_CASE(select_process_goes_by_child_id_and_scope)
+{
+    Core::EventLoop event_loop;
+    Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(MUST(String::from_utf8(TEST_RESOURCE_ROOT ""sv))));
+    FakeProcesses fake;
+    fake.add(0, 100, WebView::ProcessType::Browser);
+    fake.add(1, 200, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7);
+    fake.add(2, 300, WebView::ProcessType::WebContent, WebView::IsPrivate::Yes);
+    fake.add(4, 500, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 8);
+    Ladybird::ProcessManagerWindow window(fake_source(fake));
+    window.set_nerd_source(fake_nerd_source());
+    window.set_nerd_mode(true);
+    window.show();
+    auto* processes = window.findChild<QTreeWidget*>();
+    auto default_scope = Ladybird::NerdScope::from(WebView::IsPrivate::No, {});
+    auto private_scope = Ladybird::NerdScope::from(WebView::IsPrivate::Yes, {});
+    using Ladybird::TaskManagerSelection;
+
+    // The process is in a collapsed site, which opens to show it.
+    EXPECT_EQ(window.select_process(1, default_scope), TaskManagerSelection::Selected);
+    auto* selected = processes->currentItem();
+    VERIFY(selected);
+    EXPECT_EQ(selected->data(3, Qt::UserRole + 1).toULongLong(), 1u);
+    EXPECT(selected->isSelected());
+    EXPECT(selected->parent() && selected->parent()->isExpanded());
+
+    // A private window's surface may not link into the Task Manager, and a default one may not show another session's.
+    processes->clearSelection();
+    EXPECT_EQ(window.select_process(1, private_scope), TaskManagerSelection::OutOfScope);
+    EXPECT_EQ(window.select_process(2, default_scope), TaskManagerSelection::OutOfScope);
+    EXPECT_EQ(window.select_process(4, default_scope), TaskManagerSelection::OutOfScope);
+
+    // The process exits, and a new one takes its PID: the link finds nothing rather than the newcomer.
+    fake.processes.remove(1);
+    fake.add(3, 200, WebView::ProcessType::WebContent, WebView::IsPrivate::No, 7);
+    EXPECT_EQ(window.select_process(1, default_scope), TaskManagerSelection::Unavailable);
+    auto* current = processes->currentItem();
+    EXPECT(!current || !current->isSelected() || current->data(3, Qt::UserRole + 1).toULongLong() != 3u);
+
+    // A search that hides the process gives way to it.
+    auto* search = window.findChild<QLineEdit*>();
+    search->setText("no such process");
+    EXPECT_EQ(window.select_process(3, default_scope), TaskManagerSelection::Selected);
+    EXPECT(search->text().isEmpty());
+    EXPECT_EQ(processes->currentItem()->data(3, Qt::UserRole + 1).toULongLong(), 3u);
+    EXPECT(!processes->currentItem()->isHidden());
+}
+
+TEST_CASE(nerd_summary_counts_each_process_once)
+{
+    Vector<WebView::ProcessSnapshot> processes;
+    auto add = [&](pid_t pid, WebView::ProcessType type, u64 memory, float cpu) {
+        WebView::ProcessSnapshot process;
+        process.child_id = processes.size();
+        process.pid = pid;
+        process.type = type;
+        process.memory_usage_bytes = memory;
+        process.cpu_percent = cpu;
+        processes.append(move(process));
+    };
+    add(1, WebView::ProcessType::Browser, 100 * MiB, 1.0f);
+    add(2, WebView::ProcessType::WebContent, 200 * MiB, 2.0f);
+    // The same process listed twice counts once.
+    add(2, WebView::ProcessType::WebContent, 200 * MiB, 2.0f);
+    add(3, WebView::ProcessType::RequestServer, 100 * MiB, 0.5f);
+
+    auto locale = QLocale::c();
+    auto text = Ladybird::task_manager_nerd_summary_text(processes, locale);
+    EXPECT_EQ(text, QStringLiteral("Total: %1 RAM · 3.5% CPU · 3 processes (1 Browser, 1 WebContent, 1 RequestServer)").arg(locale.formattedDataSize(400 * MiB, 2, QLocale::DataSizeTraditionalFormat)));
 }

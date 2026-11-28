@@ -644,6 +644,7 @@ void View::forward_callbacks_to_ui(bool is_tab)
     };
 
     on_web_content_crashed = [this](auto const&... arguments) {
+        clear_nerd_stats();
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();
             ui->async_view_web_content_crashed(view_id(), arguments...);
@@ -674,6 +675,27 @@ void View::forward_callbacks_to_ui(bool is_tab)
     on_compositor_layers_change = [this](auto const&... arguments) {
         if (auto* ui = ConnectionFromUI::the())
             ui->async_view_compositor_layers_change(view_id(), arguments...);
+    };
+
+    // NB: The view only passes on Nerd Mode samples of the collection the UI asked for, about its current document.
+    on_navigation_stats = [this](auto const&... arguments) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_navigation_stats(view_id(), arguments...);
+    };
+
+    on_renderer_nerd_stats = [this](auto const&... arguments) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_renderer_nerd_stats(view_id(), arguments...);
+    };
+
+    on_compositor_frame_stats = [this](auto const&... arguments) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_compositor_frame_stats(view_id(), arguments...);
+    };
+
+    on_nerd_stats_cleared = [this] {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_nerd_stats_cleared(view_id());
     };
 }
 
@@ -720,6 +742,7 @@ ViewState View::current_state() const
     state.host_for_settings = current_host_for_settings();
     state.can_report_website_issue = can_report_website_issue();
     state.identity_id = session().identity_id();
+    state.identity_name = session().identity().display_name;
     state.persists_history = session().persists_history();
     state.can_undo = can_undo();
     state.can_redo = can_redo();

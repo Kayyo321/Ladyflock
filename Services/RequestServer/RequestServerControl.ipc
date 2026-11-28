@@ -33,7 +33,14 @@ endpoint RequestServerControl
     // Synchronous so the exception applies before the UI process reloads.
     trust_certificate(ByteString host, u16 port, ByteString fingerprint) => ()
 
-    set_performance_monitor_enabled(bool enabled) =|
+    // Network use is reported every 500 ms while enabled. Each report echoes the generation of the enable it belongs to,
+    // so that the browser can drop one that was already queued when it turned reporting off and on again.
+    set_performance_monitor_enabled(bool enabled, u64 generation) =|
+    // Whether each response carried by a connection reports that connection's HTTP version and TLS session to its
+    // client, before its headers. Only Nerd Mode's navigation statistics ask for it.
+    set_connection_details_enabled(bool enabled) =|
+    // Requests and WebSockets that start from now on report their bytes under this epoch. See Requests::NetworkUsage.
+    set_network_attribution_epoch(u64 epoch) =|
 
     estimate_cache_size_accessed_since(u64 cache_size_estimation_id, UnixDateTime since) =|
     remove_cache_entries_accessed_since(u64 clear_cache_request_id, UnixDateTime since) =|

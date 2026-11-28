@@ -60,6 +60,8 @@ public:
     // down. A helper that comes near the limit is reported first, so that it can be asked to release memory. A limit
     // of zero turns the check off.
     void set_web_content_memory_limit(u64 limit_in_bytes);
+    // The limit each WebContent process is held to, --web-content-memory-limit included, or 0 for none.
+    u64 web_content_memory_limit() const { return m_web_content_memory_limit; }
     Optional<Core::Platform::ProcessResourceUsage> resource_usage(pid_t) const;
 
     Function<void(Process&)> on_process_added; // test-web

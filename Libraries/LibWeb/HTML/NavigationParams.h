@@ -18,6 +18,7 @@
 #include <LibWeb/Fetch/Infrastructure/FetchTimingInfo.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibWeb/Fetch/Infrastructure/HTTP/Responses.h>
+#include <LibWeb/Fetch/Infrastructure/NavigationNetworkDetails.h>
 #include <LibWeb/Forward.h>
 #include <LibWeb/HTML/PolicyContainers.h>
 #include <LibWeb/HTML/UserNavigationInvolvement.h>
@@ -73,6 +74,10 @@ struct NavigationParams : GC::Cell {
     // response, including a download.
     JsonValue webdriver_bidi_network_response;
     RefPtr<NavigationResponseNetworkEventState> webdriver_bidi_network_response_state;
+
+    // AD-HOC: What this process learns of the transferred response's RequestServer request, which the new Document
+    //         keeps for Nerd Mode. Null for a response that did not come from RequestServer.
+    RefPtr<Fetch::Infrastructure::NavigationNetworkDetails> network_details;
 
     // AD-HOC: The agent cluster of the agent the UI process obtained for the new Document's window, and that agent
     //         cluster's cross-origin isolation mode.

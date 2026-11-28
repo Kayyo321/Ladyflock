@@ -27,6 +27,7 @@ pub mod display_list_coverage_watch;
 pub mod elastic_overscroll_controller;
 pub mod ffi;
 pub mod frame_inputs;
+pub mod frame_stats;
 pub mod host;
 pub mod input_event;
 pub mod keyboard_scroll_controller;

@@ -204,6 +204,22 @@ SPDX-License-Identifier: BSD-2-Clause
                         </label>
                         <input id="enable-update-checks" type="checkbox" switch aria-labelledby="update-checks-title" />
                     </div>
+                    <div class="switch-row control-row">
+                        <label for="enable-nerd-mode">
+                            <h2 id="nerd-mode-title">Nerd mode</h2>
+                            <p id="nerd-mode-description" class="muted small description">
+                                Show live technical stats across tabs, toolbars, pages, downloads and system views —
+                                memory, CPU, FPS, process IDs, network timing and more.
+                            </p>
+                        </label>
+                        <input
+                            id="enable-nerd-mode"
+                            type="checkbox"
+                            switch
+                            aria-labelledby="nerd-mode-title"
+                            aria-describedby="nerd-mode-description"
+                        />
+                    </div>
                     <div id="default-browser" class="switch-row hidden">
                         <label id="default-browser-label">
                             <h2>Default browser</h2>

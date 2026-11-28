@@ -369,6 +369,30 @@ struct CompositorLayersDescription {
     bool operator==(CompositorLayersDescription const&) const = default;
 };
 
+// A small summary of the frames the compositor presented for a view, which Nerd Mode shows instead of the full layer
+// description. It is sent for visible views only, at most twice a second, while the UI asks for it.
+struct CompositorFrameStats {
+    // Of the frame presented last: the layers it composites, and the tiles it rastered to bring them up to date.
+    u32 layer_count { 0 };
+    u32 tiles_rastered_last_frame { 0 };
+    // Since the collection started for the view's current document.
+    u64 tiles_rastered_total { 0 };
+    // The time the compositor took to paint and submit a frame, which leaves out the GPU's own work and the wait for
+    // the display. The 95th percentile is of the last frames the collection presented, at most 120 of them.
+    u32 last_frame_time_microseconds { 0 };
+    u32 p95_frame_time_microseconds { 0 };
+    // Whether the frame presented last was painted into GPU memory.
+    bool uses_gpu_rasterization { false };
+    // Whether the window server shows the view's frames through a remote layer, rather than the UI painting them.
+    bool uses_remote_layer { false };
+    // Whether the window server shows high dynamic range video of the frame presented last by itself.
+    bool hdr_active { false };
+    // The refresh rate of the display that paces the view's frames, once the UI reported it, in thousandths of a hertz.
+    Optional<u32> display_refresh_rate_millihertz;
+
+    bool operator==(CompositorFrameStats const&) const = default;
+};
+
 // AD-HOC: Wheel events carry no gesture phase information, so a wheel gesture is considered finished once no input of
 //         it has moved a scrolling box for this long. The side that scrolled the gesture's steps decides when its
 //         input ran out: the compositor reports the end of a gesture whose steps it chained, and the main thread

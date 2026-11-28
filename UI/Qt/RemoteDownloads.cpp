@@ -75,11 +75,12 @@ void RemoteDownloads::did_remove(u64 id, WebView::IsPrivate is_private)
         observer.download_removed(id, is_private);
 }
 
-Vector<RemoteDownloads::Download> RemoteDownloads::downloads_of_session(WebView::IsPrivate is_private) const
+Vector<RemoteDownloads::Download> RemoteDownloads::downloads_of_identity(WebView::IsPrivate is_private, StringView identity_id) const
 {
+    auto owner = WebView::FileDownloader::owner_for(is_private, identity_id);
     Vector<Download> downloads;
     for (auto const& download : m_downloads) {
-        if (download.is_private == is_private)
+        if (owner.owns(download))
             downloads.append(download);
     }
     return downloads;
@@ -144,9 +145,9 @@ void RemoteDownloads::show_in_folder(u64 id)
     open_path(download->destination.dirname(), "Unable to show downloaded file: path cannot be represented by this frontend"sv);
 }
 
-void RemoteDownloads::prune_inactive_downloads(WebView::IsPrivate is_private)
+void RemoteDownloads::prune_inactive_downloads_of_identity(WebView::IsPrivate is_private, String identity_id)
 {
-    HubConnection::the().async_prune_inactive_downloads(is_private);
+    HubConnection::the().async_prune_inactive_downloads_of_identity(is_private, move(identity_id));
 }
 
 void RemoteDownloads::pause_active_downloads()

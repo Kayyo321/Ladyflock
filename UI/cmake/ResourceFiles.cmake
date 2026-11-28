@@ -79,6 +79,7 @@ set(ABOUT_DASHBOARD_RESOURCES
     icons.js
     ladyflock-logo.png
     hiddenflock-logo.png
+    nerd-status.js
     widget-chrome.js
     widget-picker.js
     widget-registry.js

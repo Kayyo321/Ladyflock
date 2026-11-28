@@ -22,8 +22,8 @@ use libcompositing_rust::display_list::window::RecordedWindow;
 use libcompositing_rust::ipc_types::compositor_control_server::messages::{
     AwaitSynchronizedResizeFrame, BeginSynchronizedResize, BindPresentation, BindPresentationResponse,
     CommitSynchronizedResize, CreateRemoteLayer, CreateRemoteLayerResponse, DestroyRemoteLayer,
-    SetContextPresentsFromCpuMemory, SetContextScalesFramesToFit, SetDisplayMetadata, SetRemoteLayerFit, SetUiOverlays,
-    SetWindowServerMayShowHighDynamicRange, ShowContextInRemoteLayer,
+    SetContextPresentsFromCpuMemory, SetContextScalesFramesToFit, SetDisplayMetadata, SetFrameStatsCollection,
+    SetRemoteLayerFit, SetUiOverlays, SetWindowServerMayShowHighDynamicRange, ShowContextInRemoteLayer,
 };
 use libcompositing_rust::ipc_types::compositor_presentation_client::messages::DidNotDispatchInputEvent;
 use libcompositing_rust::ipc_types::compositor_presentation_server::messages::{
@@ -1221,6 +1221,12 @@ impl compositor_control_server::Stub for MessagesFromControl<'_> {
         }
         self.core
             .set_display_metadata(message.context_id, message.display_id, message.refresh_rate, self.now);
+        Ok(())
+    }
+
+    fn set_frame_stats_collection(&mut self, message: SetFrameStatsCollection) -> Result<(), Misbehavior> {
+        self.core
+            .set_frame_stats_collection(message.context_id, message.collection_id, self.now);
         Ok(())
     }
 

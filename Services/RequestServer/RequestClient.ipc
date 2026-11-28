@@ -3,6 +3,7 @@
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/CacheState.h>
 #include <LibRequests/RequestTimingInfo.h>
+#include <LibRequests/ResponseConnectionInfo.h>
 #include <LibURL/URL.h>
 #include <RequestServer/RequestType.h>
 
@@ -14,6 +15,8 @@ endpoint RequestClient
     request_body_file_available(u64 request_id, IPC::File fd, u64 offset, u64 size) =|
     request_cached_body_file_available(u64 request_id, IPC::File fd, u64 offset, u64 size) =|
     request_finished(u64 request_id, u64 total_size, Requests::RequestTimingInfo timing_info, Optional<Requests::NetworkError> network_error) =|
+    // Sent before the headers it describes, only for a response a connection carried while the browser asks for it.
+    response_connection_info_available(u64 request_id, Requests::ResponseConnectionInfo info) =|
     headers_became_available(u64 request_id, URL::URL url, Vector<HTTP::Header> response_headers, Optional<u32> status_code, Optional<String> reason_phrase, Requests::CacheState cache_state, ByteString http_version) =|
     request_transferred(u64 request_id) =|
     host_resolved(u64 lookup_id, Vector<ByteString> addresses, Optional<ByteString> canonical_name) =|

@@ -43,17 +43,64 @@ void BookmarksPage::received_message(String const& name, JsonValue const& data)
         warnln("Received message from about:bookmarks for unrecognized interface: {}", name);
 }
 
+BookmarkFaviconStats bookmark_favicon_stats(HashTable<String> const& favicon_hashes, BookmarkStore::FaviconReader const& read_favicon)
+{
+    BookmarkFaviconStats stats;
+    for (auto const& hash : favicon_hashes) {
+        auto favicon_png = read_favicon(hash);
+        if (!favicon_png.has_value())
+            continue;
+        ++stats.count;
+        stats.bytes += favicon_png->size();
+    }
+    return stats;
+}
+
+static BookmarkStore::FaviconReader cached_favicon_reader()
+{
+    return [](String const& favicon_hash) {
+        return Application::bookmark_store().favicon_png(favicon_hash);
+    };
+}
+
+static void include_bookmark_stats(JsonObject& payload)
+{
+    auto stats = bookmark_favicon_stats(Application::bookmark_store().favicon_hashes(), cached_favicon_reader());
+    payload.set("faviconCount"sv, stats.count);
+    payload.set("faviconBytes"sv, stats.bytes);
+}
+
 void BookmarksPage::bookmarks_changed()
 {
     load_bookmarks();
 }
 
+void BookmarksPage::nerd_mode_changed()
+{
+    WebUIPage::nerd_mode_changed();
+
+    // NB: The favicon summary is only worked out while Nerd Mode shows it, so turning it on sends it to the open page.
+    if (nerd_mode_enabled())
+        send_bookmark_stats();
+}
+
+void BookmarksPage::send_bookmark_stats()
+{
+    JsonObject stats;
+    include_bookmark_stats(stats);
+    send_message("bookmarkStats"_string, move(stats));
+}
+
 void BookmarksPage::load_bookmarks()
 {
-    auto items = Application::bookmark_store().serialize_items([](String const& favicon_hash) {
-        return Application::bookmark_store().favicon_png(favicon_hash);
-    });
-    send_message("loadBookmarks"_string, move(items));
+    auto items = Application::bookmark_store().serialize_items(cached_favicon_reader());
+
+    JsonObject payload;
+    payload.set("items"sv, move(items));
+    include_nerd_mode(payload);
+    if (nerd_mode_enabled())
+        include_bookmark_stats(payload);
+    send_message("loadBookmarks"_string, move(payload));
 }
 
 void BookmarksPage::move_item(JsonValue const& data)

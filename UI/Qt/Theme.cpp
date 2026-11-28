@@ -284,8 +284,7 @@ static float relative_luminance(QColor const& color)
     return (0.2126f * linear(color.redF())) + (0.7152f * linear(color.greenF())) + (0.0722f * linear(color.blueF()));
 }
 
-// https://www.w3.org/TR/WCAG21/#dfn-contrast-ratio
-static float contrast_ratio(QColor const& a, QColor const& b)
+float contrast_ratio(QColor const& a, QColor const& b)
 {
     auto lighter = max(relative_luminance(a), relative_luminance(b));
     auto darker = min(relative_luminance(a), relative_luminance(b));
@@ -308,6 +307,16 @@ static QColor with_contrast(QColor color, QColor const& background, float minimu
         color = QColor::fromHslF(color.hslHueF(), color.hslSaturationF(), lightness);
     }
     return color;
+}
+
+QColor with_minimum_contrast(QColor color, QColor const& background, float minimum_ratio)
+{
+    return with_contrast(move(color), background, minimum_ratio, background.lightnessF() < 0.5f ? Adjustment::Lighten : Adjustment::Darken);
+}
+
+Optional<QColor> color_theme_base_color(WebView::ColorTheme theme)
+{
+    return color_theme_definition(theme).tint;
 }
 
 static PanelColors derive_panel(PanelColors const& neutral, Optional<QColor> const& tint_color, float surface_saturation)

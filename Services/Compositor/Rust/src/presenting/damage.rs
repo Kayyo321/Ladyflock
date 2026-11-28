@@ -142,6 +142,9 @@ impl ContextPresenting {
         layer_update: LayerUpdate,
     ) {
         let allows_lcd_text = layer_update.frame_allows_lcd_text;
+        if let Some(frame_stats) = &mut self.frame_stats {
+            frame_stats.note_painted_frame(layer_update.frame_stats_summary(env, live_content));
+        }
         let layers = self.commit_layer_update(env, layer_update);
         let canvas_generation = |id: u64| {
             live_content

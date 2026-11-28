@@ -11,7 +11,6 @@
 #include <QApplication>
 #include <QFrame>
 #include <QMenu>
-#include <QTextDocument>
 #include <QToolButton>
 #include <UI/Qt/ExtensionButtons.h>
 #include <UI/Qt/StringUtils.h>
@@ -77,6 +76,8 @@ static Hub::ExtensionItem toolbar_item(String id, String title)
         .sidebar_icon = {},
         .sidebar_url = {},
         .update_version = {},
+        .version = "1.2.3"_string,
+        .has_popup = true,
     };
 }
 
@@ -330,7 +331,18 @@ TEST_CASE(extension_tooltips_show_names_exactly_as_written)
     buttons.set_items({ item });
     auto& button = buttons.anchor_for("markup"_string);
     VERIFY(button.objectName() != QStringLiteral("LadybirdExtensionsButton"));
-    QTextDocument shown;
-    shown.setHtml(button.toolTip());
-    EXPECT_EQ(shown.toPlainText(), qstring_from_ak_string(name));
+    // NB: PlainTextEventFilter shows tooltips as plain text, so the tooltip is the name itself, never markup for it.
+    EXPECT_EQ(button.toolTip(), qstring_from_ak_string(name));
+
+    // Nerd Mode's tooltip is plain text over several lines, the name first, exactly as written.
+    buttons.set_nerd_mode(true);
+    auto lines = button.toolTip().split('\n');
+    EXPECT(lines.size() >= 3);
+    EXPECT_EQ(lines.first(), qstring_from_ak_string(name));
+    EXPECT_EQ(lines[1], QStringLiteral("ID: markup"));
+    // Spec 5.12: the installed version, and whether the action opens a popup.
+    EXPECT_EQ(lines[2], QStringLiteral("Version: 1.2.3"));
+    EXPECT(button.toolTip().contains(QStringLiteral("Toolbar action (popup)")));
+    EXPECT(!button.toolTip().contains(QStringLiteral("<p")));
+    EXPECT(!button.toolTip().contains(QStringLiteral("&amp;")));
 }

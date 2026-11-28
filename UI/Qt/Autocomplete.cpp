@@ -10,6 +10,7 @@
 #include <AK/GenericShorthands.h>
 #include <AK/kmalloc.h>
 #include <LibWebView/Autocomplete.h>
+#include <UI/Qt/AddressBarNerdStats.h>
 #include <UI/Qt/Autocomplete.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/Icon.h>
@@ -39,8 +40,9 @@
 
 namespace Ladybird {
 
-// The suggestions are listed in the address field's surface, below the field, with this much room around them. The
-// surface also draws the line between the field and the list, which is this tall.
+// The suggestions are listed in the address field's surface, below the field (or above it, at the bottom of the
+// window), with this much room around them. The surface also draws the line between the field and the list, which is
+// this tall.
 static constexpr int LIST_PADDING = 6;
 static constexpr int FIELD_DIVIDER_HEIGHT = 1;
 static constexpr int ROW_HEIGHT = 34;
@@ -69,7 +71,19 @@ enum AutocompleteRole {
     SuggestionIndexRole,
     HighlightInputRole,
     StartsGroupRole,
+    NerdTagRole,
 };
+
+// NB: A row keeps this much room for its title and detail. Where it would have less, the Nerd Mode tag stands aside.
+static constexpr int NERD_TAG_MINIMUM_TEXT_WIDTH = 160;
+
+static QFont autocomplete_nerd_tag_font()
+{
+    QFont font = QApplication::font();
+    font.setPixelSize(11);
+    font.setFeature("tnum", 1);
+    return font;
+}
 
 static QFont autocomplete_title_font()
 {
@@ -144,8 +158,19 @@ public:
             auto favicon_png = suggestion.favicon_png.has_value() ? suggestion.favicon_png->bytes() : ReadonlyBytes {};
             m_favicons.append(favicon_from_png(favicon_png, CELL_ICON_SIZE));
         }
+        update_nerd_tags();
 
         endResetModel();
+    }
+
+    void set_nerd_tags(Autocomplete::NerdTags nerd_tags)
+    {
+        if (m_nerd_tags == nerd_tags)
+            return;
+        m_nerd_tags = nerd_tags;
+        update_nerd_tags();
+        if (!m_suggestions.is_empty())
+            emit dataChanged(index(0, 0), index(static_cast<int>(m_suggestions.size()) - 1, 0), { NerdTagRole, Qt::AccessibleDescriptionRole });
     }
 
     int rowCount(QModelIndex const& parent = {}) const override
@@ -193,6 +218,14 @@ public:
             };
             return is_from_search(m_suggestions[suggestion_index - 1]) != is_from_search(suggestion);
         }
+        case NerdTagRole:
+            if (auto const& tag = m_nerd_tag_texts[suggestion_index]; tag.has_value())
+                return qstring_from_ak_string(tag->text);
+            return {};
+        case Qt::AccessibleDescriptionRole:
+            if (auto const& tag = m_nerd_tag_texts[suggestion_index]; tag.has_value())
+                return qstring_from_ak_string(tag->accessible_description);
+            return {};
         default:
             return {};
         }
@@ -206,8 +239,22 @@ public:
     }
 
 private:
+    // NB: The tags are made once for each set of rows, so that painting a row looks nothing up.
+    void update_nerd_tags()
+    {
+        m_nerd_tag_texts.clear_with_capacity();
+        for (auto const& suggestion : m_suggestions) {
+            if (m_nerd_tags == Autocomplete::NerdTags::None)
+                m_nerd_tag_texts.append({});
+            else
+                m_nerd_tag_texts.append(nerd_suggestion_tag(suggestion, m_nerd_tags == Autocomplete::NerdTags::SourceAndHistoryFigures));
+        }
+    }
+
     Vector<WebView::AutocompleteSuggestion> m_suggestions;
     Vector<QIcon> m_favicons;
+    Autocomplete::NerdTags m_nerd_tags { Autocomplete::NerdTags::None };
+    Vector<Optional<NerdSuggestionTag>> m_nerd_tag_texts;
 };
 
 class AutocompleteDelegate final : public QStyledItemDelegate {
@@ -280,6 +327,31 @@ public:
         x = icon_rect.right() + 1 + CELL_ICON_TITLE_SPACING;
 
         auto right = row_rect.right() - CELL_TRAILING_PADDING;
+
+        // In Nerd Mode, the row ends in a muted tag of where it comes from, right-aligned so the tags of the rows line up.
+        if (auto nerd_tag = index.data(NerdTagRole).toString(); !nerd_tag.isEmpty()) {
+            auto tag_font = autocomplete_nerd_tag_font();
+            auto tag_width = QFontMetrics(tag_font).horizontalAdvance(nerd_tag);
+            if (right - x + 1 - tag_width - CELL_SPACING >= NERD_TAG_MINIMUM_TEXT_WIDTH) {
+                // NB: The tag is measured against the fill of its row as it is drawn, so it stays legible when hovered or
+                //     selected, in every theme.
+                auto over = [](QColor const& top, QColor const& bottom) {
+                    auto alpha = top.alphaF();
+                    auto blend = [&](float a, float b) { return (a * alpha) + (b * (1 - alpha)); };
+                    return QColor::fromRgbF(blend(top.redF(), bottom.redF()), blend(top.greenF(), bottom.greenF()), blend(top.blueF(), bottom.blueF()));
+                };
+                auto row_fill = over(panel.surface, panel.surface);
+                if (selected)
+                    row_fill = over(Theme::selected_row(), row_fill);
+                else if (hovered)
+                    row_fill = over(panel.control, row_fill);
+                auto tag_color = nerd_muted_text_color(selected ? QColor(Qt::white) : panel.text, row_fill);
+                painter->setFont(tag_font);
+                painter->setPen(tag_color);
+                painter->drawText(QRect(right - tag_width + 1, row_rect.top(), tag_width, row_rect.height()), Qt::AlignVCenter | Qt::AlignRight, nerd_tag);
+                right -= tag_width + CELL_SPACING;
+            }
+        }
 
         auto title_font = autocomplete_title_font();
         auto detail_font = autocomplete_detail_font();
@@ -361,6 +433,16 @@ void Autocomplete::set_host(QWidget* host)
         show_current_suggestions();
 }
 
+void Autocomplete::set_lists_above_anchor(bool above)
+{
+    if (m_lists_above_anchor == above)
+        return;
+    m_lists_above_anchor = above;
+    // NB: An open list is measured again for the room on its new side.
+    if (is_visible())
+        show_current_suggestions();
+}
+
 Autocomplete::~Autocomplete()
 {
     qApp->removeEventFilter(this);
@@ -390,6 +472,11 @@ void Autocomplete::schedule_chrome_style_update()
         update_chrome_style();
         m_has_pending_chrome_style_update = false;
     });
+}
+
+void Autocomplete::set_nerd_tags(NerdTags nerd_tags)
+{
+    m_model->set_nerd_tags(nerd_tags);
 }
 
 void Autocomplete::show_with_suggestions(Vector<WebView::AutocompleteSuggestion> suggestions, Optional<size_t> selected_suggestion_index)
@@ -493,10 +580,17 @@ int Autocomplete::list_height() const
         total_height += m_delegate->sizeHint(option, m_model->index(i, 0)).height();
     }
 
-    // The list ends a little above the window's bottom edge.
     auto* top_window = m_anchor->window();
-    auto list_top = m_anchor->mapTo(top_window, QPoint(0, m_anchor->height() + FIELD_DIVIDER_HEIGHT + LIST_PADDING)).y();
-    int available_height = max(0, top_window->height() - list_top - LIST_PADDING);
+    int available_height = 0;
+    if (m_lists_above_anchor) {
+        // The list ends a little below the window's top edge, and scrolls where it has less room than its rows need.
+        auto list_bottom = m_anchor->mapTo(top_window, QPoint(0, -(FIELD_DIVIDER_HEIGHT + LIST_PADDING))).y();
+        available_height = max(0, list_bottom - LIST_PADDING);
+    } else {
+        // The list ends a little above the window's bottom edge.
+        auto list_top = m_anchor->mapTo(top_window, QPoint(0, m_anchor->height() + FIELD_DIVIDER_HEIGHT + LIST_PADDING)).y();
+        available_height = max(0, top_window->height() - list_top - LIST_PADDING);
+    }
     return min(total_height, available_height);
 }
 

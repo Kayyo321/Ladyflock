@@ -19,6 +19,7 @@
 #include <LibURL/URL.h>
 #include <LibWeb/Fetch/Engine/Ids.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/RequestPriority.h>
+#include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebCommon/ReferrerPolicy/ReferrerPolicy.h>
 
 namespace Web::Fetch::Engine::Event {
@@ -34,6 +35,11 @@ struct NetworkActivity {
         ReferrerPolicy::ReferrerPolicy referrer_policy { ReferrerPolicy::ReferrerPolicy::EmptyString };
         bool is_navigation_request { false };
         Infrastructure::RequestPriority priority { Infrastructure::RequestPriority::Auto };
+        // The active top-level document of the tab, when that document is the requesting client's own and Nerd Mode
+        // watches the page. Nerd Mode counts the request for that document only; a frame's requests have none.
+        Optional<HTML::CrossProcessId> top_level_document_id;
+        // A navigation request for a top-level document fetches the tab's next document, not a resource of this one.
+        bool is_top_level_navigation_request { false };
     };
     struct ResponseHeaders {
         u32 status_code { 0 };

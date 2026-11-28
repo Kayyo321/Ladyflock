@@ -36,6 +36,7 @@ import {
     swapPlacements,
 } from "./grid-engine.js";
 import { icon } from "./icons.js";
+import { mountNerdStatus } from "./nerd-status.js";
 import {
     applyPlacementData,
     closeCardMenus,
@@ -648,6 +649,11 @@ function mountWidgetIntoCard(entry) {
                 config: instance.config || {},
                 context: ctx,
                 tier,
+                // Whether Nerd Mode is on now. It changes while the tile is mounted; onNerdModeChange says when.
+                get nerdMode() {
+                    return Boolean(ctx?.nerdMode);
+                },
+                onNerdModeChange: handler => onDashboardEvent("nerdModeChanged", value => handler(Boolean(value))),
                 request,
                 onEvent: onDashboardEvent,
                 // A count of nothing is left out. Every tile that reports one also says it is empty
@@ -2181,6 +2187,15 @@ function applyAccent(accent) {
 
 onDashboardEvent("accentChanged", applyAccent);
 
+// NB: This is registered before any tile's listener, so a tile that hears of the change already reads the new value
+//     from api.nerdMode.
+function applyNerdMode(enabled) {
+    if (ctx)
+        ctx.nerdMode = Boolean(enabled);
+    rootEl.classList.toggle("is-nerd", Boolean(enabled));
+}
+onDashboardEvent("nerdModeChanged", applyNerdMode);
+
 function showFallback() {
     fallbackEl.classList.remove("hidden");
     gridWrapEl.classList.add("hidden");
@@ -2204,6 +2219,8 @@ async function init() {
         if (ctx.isPrivate)
             rootEl.classList.add("is-private");
         applyAccent(ctx.accent);
+        applyNerdMode(ctx.nerdMode);
+        mountNerdStatus(footerEl, customizeWrapEl, () => ctx);
         customizeHidden = Boolean(ctx.customizeHidden);
         dots.refreshColors();
 

@@ -598,6 +598,7 @@ class FetchController;
 class FetchControllerRegistry;
 class FetchParams;
 class FetchRecord;
+class NavigationNetworkDetails;
 class FetchTimingInfo;
 class IncrementalReadLoopReadRequest;
 class KeepaliveQuotaAccountant;

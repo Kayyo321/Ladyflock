@@ -172,6 +172,9 @@ void show_search_results_pages_as_searches(StringView query, Vector<Autocomplete
         // NB: A past search is offered, but Return goes to the text as typed or to an address it completes to.
         suggestion.can_be_automatically_selected = false;
         suggestion.can_be_inline_completed = false;
+        // NB: The row is now a search, and the history's figures were of one page of its results.
+        suggestion.history_visit_count = {};
+        suggestion.history_decayed_visit_score = {};
     }
 }
 
@@ -317,6 +320,11 @@ static void merge_suggestion(AutocompleteSuggestion& existing, SuggestionDestina
         existing.subtitle = move(suggestion.subtitle);
     if (!existing.favicon_png.has_value() && suggestion.favicon_png.has_value())
         existing.favicon_png = move(suggestion.favicon_png);
+    // NB: A bookmark or a choice made before for the same page keeps what the history found of it.
+    if (!existing.history_visit_count.has_value() && suggestion.history_visit_count.has_value())
+        existing.history_visit_count = suggestion.history_visit_count;
+    if (!existing.history_decayed_visit_score.has_value() && suggestion.history_decayed_visit_score.has_value())
+        existing.history_decayed_visit_score = suggestion.history_decayed_visit_score;
 
     existing.is_verbatim = is_verbatim;
     existing.can_be_automatically_selected = can_be_automatically_selected;

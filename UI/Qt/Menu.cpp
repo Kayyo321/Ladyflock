@@ -301,6 +301,11 @@ static void set_action_shortcuts(QAction& qaction, ActionID id)
     case ActionID::OpenTaskManager:
         qaction.setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
         break;
+    case ActionID::ToggleNerdMode:
+        // NB: Cmd+Option+N on macOS, where Qt::CTRL is Cmd and Qt::ALT is Option, and Ctrl+Alt+N elsewhere. Neither is
+        //     taken by New Window (Cmd/Ctrl+N) or New Private Window (Cmd/Ctrl+Shift+N).
+        qaction.setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N));
+        break;
     case ActionID::OpenSettingsPage:
 #if defined(AK_OS_MACOS)
         qaction.setShortcut(QKeySequence::StandardKey::Preferences);

@@ -4,6 +4,9 @@
  *
  * #12 Extensions Dock (extensions-dock)
  * Ordinary browsing session only; private/named contexts receive no inventory or count.
+ *
+ * In Nerd Mode each extension also shows its ID and version, plus its manifest version and whether its background
+ * context is running once the browser reports them.
  */
 
 import { icon, siteIcon } from "../icons.js";
@@ -91,6 +94,21 @@ export function mount(root, api) {
                     toggle.setAttribute("aria-label", `${name}: ${ext.enabled ? "enabled, click to disable" : "disabled, click to enable"}`);
                     toggle.title = ext.enabled ? "Disable" : "Enable";
                     toggle.append(mark, label, stateLbl);
+                    if (api.nerdMode) {
+                        const facts = [idOf(ext)];
+                        if (ext.version)
+                            facts.push(`v${ext.version}`);
+                        if (typeof ext.manifest_version === "number")
+                            facts.push(`MV${ext.manifest_version}`);
+                        const nerd = el("span", "xdock-nerd dash-nerd dash-truncate", facts.join(" · "));
+                        nerd.title = facts.join(" · ");
+                        toggle.append(nerd);
+                        if (typeof ext.background_active === "boolean") {
+                            const badge = el("span", "xdock-nerd-badge dash-nerd", ext.background_active ? "active" : "background");
+                            badge.title = ext.background_active ? "Its background context is running" : "Its background context is idle";
+                            toggle.append(badge);
+                        }
+                    }
                     toggle.addEventListener("click", () => setEnabled(ext));
                     li.append(toggle);
 
@@ -136,6 +154,7 @@ export function mount(root, api) {
     }
 
     load().catch(err => api.reportError(err.message));
+    const offNerd = api.onNerdModeChange(() => render());
 
     return {
         onUpdate(next) {
@@ -144,6 +163,7 @@ export function mount(root, api) {
         },
         unmount() {
             clearTimeout(iconRetry);
+            offNerd();
         },
     };
 }

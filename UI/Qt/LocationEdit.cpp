@@ -327,6 +327,133 @@ private:
     bool m_words_fit { true };
 };
 
+// The Nerd Mode chips are lower than the field's other pills, so they read as figures rather than as buttons.
+static constexpr int NERD_CHIP_HEIGHT = 18;
+static constexpr int NERD_CHIP_HORIZONTAL_PADDING = 6;
+static constexpr qreal NERD_CHIP_RADIUS = 4;
+
+// A figure of the page, such as its response's status, in a fixed-height pill with tabular figures. It is reserved the
+// width of the widest figure of its kind, so the address before it stays put as figures change. It only shows what it
+// says, so it takes no focus; it says it to a screen reader by its accessible name, and more in its tooltip.
+class NerdChip final : public QWidget {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    using ReservedWidth = int (*)(QFontMetrics const&);
+
+    NerdChip(QWidget* parent, char const* object_name, ReservedWidth reserved_width)
+        : QWidget(parent)
+        , m_reserved_width(reserved_width)
+    {
+        setObjectName(object_name);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::ArrowCursor);
+        auto chip_font = font();
+        chip_font.setPointSizeF(10);
+        chip_font.setWeight(QFont::Medium);
+        chip_font.setFeature("tnum", 1);
+        setFont(chip_font);
+        setFixedHeight(NERD_CHIP_HEIGHT);
+        hide();
+
+        m_fade.setDuration(Motion::FAST);
+        m_fade.setEasingCurve(Motion::enter_easing());
+        m_fade.setStartValue(0.0);
+        m_fade.setEndValue(1.0);
+        QObject::connect(&m_fade, &QVariantAnimation::valueChanged, this, [this](QVariant const& value) {
+            m_opacity = value.toReal();
+            update();
+        });
+    }
+
+    // Returns whether the chip's width changed.
+    bool set_text(QString const& text)
+    {
+        if (text != m_text) {
+            m_text = text;
+            update();
+        }
+        auto width = max(m_reserved_width(fontMetrics()), fontMetrics().horizontalAdvance(m_text)) + (2 * NERD_CHIP_HORIZONTAL_PADDING);
+        if (minimumWidth() == width && maximumWidth() == width)
+            return false;
+        setFixedWidth(width);
+        return true;
+    }
+    QString const& text() const { return m_text; }
+
+    void set_colors(QColor fill, QColor ink)
+    {
+        if (fill == m_fill && ink == m_ink)
+            return;
+        m_fill = fill;
+        m_ink = ink;
+        update();
+    }
+
+    // NB: Screen readers are told of the new figure as they next read the chip, never as it changes, so that a page's
+    //     figures don't interrupt them.
+    void set_descriptions(QString const& accessible_name, QString const& tool_tip)
+    {
+        if (accessibleName() != accessible_name)
+            setAccessibleName(accessible_name);
+        // NB: The tooltip's details are the chip's description too, for those who don't hover it.
+        if (toolTip() != tool_tip) {
+            setToolTip(tool_tip);
+            setAccessibleDescription(tool_tip);
+        }
+    }
+
+    // Returns whether the chip's visibility changed.
+    bool set_shown(bool shown, bool fade_in)
+    {
+        if (shown == !isHidden())
+            return false;
+        m_fade.stop();
+        m_opacity = 1;
+        if (shown && fade_in && !SystemAppearance::prefers_reduced_motion()) {
+            m_opacity = 0;
+            m_fade.start();
+        }
+        setVisible(shown);
+        return true;
+    }
+
+    qreal opacity() const { return m_opacity; }
+
+private:
+    virtual void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setOpacity(m_opacity);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(m_fill);
+        painter.drawRoundedRect(QRectF(rect()), NERD_CHIP_RADIUS, NERD_CHIP_RADIUS);
+        painter.setPen(m_ink);
+        painter.drawText(rect(), Qt::AlignCenter, m_text);
+    }
+
+    // NB: A click on a chip is not a click in the address, which would start editing it.
+    virtual void mousePressEvent(QMouseEvent* event) override { event->accept(); }
+    virtual void mouseReleaseEvent(QMouseEvent* event) override { event->accept(); }
+    virtual void mouseDoubleClickEvent(QMouseEvent* event) override { event->accept(); }
+
+    ReservedWidth m_reserved_width { nullptr };
+    QString m_text;
+    QColor m_fill;
+    QColor m_ink;
+    qreal m_opacity { 1 };
+    QVariantAnimation m_fade;
+};
+
+// NB: The theme's fills can be translucent, so a chip's colors are measured against what shows through them.
+static QColor composited_over(QColor const& top, QColor const& bottom)
+{
+    auto alpha = top.alphaF();
+    auto blend = [&](float a, float b) { return (a * alpha) + (b * (1 - alpha)); };
+    return QColor::fromRgbF(blend(top.redF(), bottom.redF()), blend(top.greenF(), bottom.greenF()), blend(top.blueF(), bottom.blueF()), 1);
+}
+
 LocationEdit::LocationEdit(QWidget* parent, WebView::Settings& settings, NonnullOwnPtr<WebView::OmniboxSuggestionProvider> suggestion_provider)
     : NativeTextEditingLineEdit(parent)
     , WebView::SettingsObserver(settings)
@@ -451,8 +578,13 @@ LocationEdit::LocationEdit(QWidget* parent, WebView::Settings& settings, Nonnull
     }
     update_in_use_chip_icons();
 
+    m_nerd_status_chip = new NerdChip(this, "LadybirdLocationNerdStatus", address_bar_status_chip_reserved_width);
+    m_nerd_load_time_chip = new NerdChip(this, "LadybirdLocationNerdLoadTime", address_bar_load_time_chip_reserved_width);
+
     for (auto* button : { m_leading_icon_button, m_trailing_action_button, m_translate_button, m_zoom_indicator_button, static_cast<QToolButton*>(m_location_in_use_chip), static_cast<QToolButton*>(m_microphone_in_use_chip) })
         button->installEventFilter(this);
+    for (auto* chip : { m_nerd_status_chip, m_nerd_load_time_chip })
+        chip->installEventFilter(this);
 
     update_text_margins();
     setPlaceholderText("Search or enter address");
@@ -485,6 +617,8 @@ LocationEdit::LocationEdit(QWidget* parent, WebView::Settings& settings, Nonnull
             m_autocomplete->close();
             return;
         }
+        // NB: The tab can change its browsing scope as it loads, so whether its history's figures may show is asked anew.
+        update_nerd_tags();
         m_autocomplete->show_with_suggestions(popup.suggestions, popup.selected_suggestion);
     };
 
@@ -547,6 +681,8 @@ LocationEdit::LocationEdit(QWidget* parent, WebView::Settings& settings, Nonnull
     connect(&SystemAppearance::the(), &SystemAppearance::interface_appearance_changed, this, [this] {
         schedule_chrome_style_update();
     });
+
+    update_nerd_mode();
 }
 
 QWidget& LocationEdit::trailing_action_button() const
@@ -633,6 +769,7 @@ void LocationEdit::update_trailing_action_visibility()
     m_trailing_action_button->setVisible(m_trailing_action_button->defaultAction() && !m_is_editing_location && !m_url_is_hidden);
     update_translate_button();
     update_zoom_indicator();
+    update_nerd_chips();
     update_text_margins();
     update_trailing_item_positions();
 }
@@ -763,9 +900,11 @@ void LocationEdit::changeEvent(QEvent* event)
 
 bool LocationEdit::event(QEvent* event)
 {
-    if (event->type() == QEvent::Enter)
+    if (event->type() == QEvent::Enter) {
         set_field_hovered(true);
-    else if (event->type() == QEvent::Leave)
+        if (m_shows_nerd_address_bar_stats)
+            update_nerd_tooltips();
+    } else if (event->type() == QEvent::Leave)
         set_field_hovered(false);
     else if (event->type() == QEvent::DynamicPropertyChange && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "autocompleteOpen" && m_is_editing_location)
         show_focus_ring_at_once();
@@ -800,6 +939,9 @@ bool LocationEdit::eventFilter(QObject* watched, QEvent* event)
     if (event->type() == QEvent::Enter) {
         set_field_hovered(false);
         setFocusPolicy(Qt::TabFocus);
+        // NB: The figures behind a tooltip change more often than it is read, so it is brought up to date as it may be.
+        if (m_shows_nerd_address_bar_stats)
+            update_nerd_tooltips();
     } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
         set_field_hovered(underMouse());
         setFocusPolicy(Qt::StrongFocus);
@@ -885,28 +1027,40 @@ void LocationEdit::park_editing_session()
     };
 }
 
+void LocationEdit::restore_parked_editing_session(ParkedEditingSession const& parked)
+{
+    // Restore the selection with the cursor at the end it was on.
+    if (parked.selection_length > 0) {
+        if (parked.cursor_position == parked.selection_start)
+            setSelection(parked.selection_start + parked.selection_length, -parked.selection_length);
+        else
+            setSelection(parked.selection_start, parked.selection_length);
+    } else {
+        setCursorPosition(parked.cursor_position);
+    }
+
+    // NB: Resuming shows rows that arrived while parked, which may complete the text, so the parked selection is
+    //     restored first. Those rows may already have shown the popup.
+    m_omnibox.set_suspended(false);
+    if (auto const& popup = m_omnibox.popup(); popup.is_visible && !m_autocomplete->is_visible())
+        m_autocomplete->show_with_suggestions(popup.suggestions, popup.selected_suggestion);
+    show_focus_ring();
+}
+
+void LocationEdit::resume_parked_editing_session()
+{
+    if (!hasFocus() || !m_parked_editing_session.has_value())
+        return;
+    auto parked = m_parked_editing_session.release_value();
+    restore_parked_editing_session(parked);
+}
+
 void LocationEdit::focusInEvent(QFocusEvent* event)
 {
     if (auto parked = m_parked_editing_session; parked.has_value()) {
         m_parked_editing_session.clear();
         NativeTextEditingLineEdit::focusInEvent(event);
-
-        // Restore the selection with the cursor at the end it was on.
-        if (parked->selection_length > 0) {
-            if (parked->cursor_position == parked->selection_start)
-                setSelection(parked->selection_start + parked->selection_length, -parked->selection_length);
-            else
-                setSelection(parked->selection_start, parked->selection_length);
-        } else {
-            setCursorPosition(parked->cursor_position);
-        }
-
-        // NB: Resuming shows rows that arrived while parked, which may complete the text, so the parked selection is
-        //     restored first. Those rows may already have shown the popup.
-        m_omnibox.set_suspended(false);
-        if (auto const& popup = m_omnibox.popup(); popup.is_visible && !m_autocomplete->is_visible())
-            m_autocomplete->show_with_suggestions(popup.suggestions, popup.selected_suggestion);
-        show_focus_ring();
+        restore_parked_editing_session(*parked);
         return;
     }
 
@@ -1119,6 +1273,8 @@ void LocationEdit::resizeEvent(QResizeEvent* event)
 {
     QLineEdit::resizeEvent(event);
 
+    // NB: The chips hide where the field is narrow, which changes only its text margins, never its size.
+    update_nerd_chips();
     update_text_margins();
     update_trailing_item_positions();
 }
@@ -1128,14 +1284,15 @@ void LocationEdit::resizeEvent(QResizeEvent* event)
 QSize LocationEdit::sizeHint() const
 {
     auto hint = NativeTextEditingLineEdit::sizeHint();
-    hint.rwidth() -= in_use_chips_width_beyond_icons();
+    hint.rwidth() -= in_use_chips_width_beyond_icons() + nerd_chips_width();
     return hint;
 }
 
 QSize LocationEdit::minimumSizeHint() const
 {
+    // NB: Nor do the Nerd Mode chips, which hide where the field has no room for them.
     auto hint = NativeTextEditingLineEdit::minimumSizeHint();
-    hint.rwidth() -= in_use_chips_width_beyond_icons();
+    hint.rwidth() -= in_use_chips_width_beyond_icons() + nerd_chips_width();
     return hint;
 }
 
@@ -1210,6 +1367,17 @@ void LocationEdit::update_trailing_item_positions()
         if (!chip->isHidden())
             chip_x -= LOCATION_ZOOM_CHIP_GAP + chip_size.width();
     }
+    // The Nerd Mode chips stand before the others, the load time nearest them and the status before it, so they read
+    // in the order "H2 200 412ms".
+    for (auto* chip : { m_nerd_load_time_chip, m_nerd_status_chip }) {
+        if (!chip)
+            continue;
+        auto chip_size = chip->size();
+        chip->move(chip_x - LOCATION_ZOOM_CHIP_GAP - chip_size.width(), (height() - chip_size.height()) / 2);
+        chip->raise();
+        if (!chip->isHidden())
+            chip_x -= LOCATION_ZOOM_CHIP_GAP + chip_size.width();
+    }
     m_trailing_action_button->raise();
 }
 
@@ -1239,6 +1407,7 @@ int LocationEdit::trailing_text_margin() const
         if (chip && !chip->isHidden())
             margin += chip->width() + LOCATION_ZOOM_CHIP_GAP;
     }
+    margin += nerd_chips_width();
 
     return margin;
 }
@@ -1256,6 +1425,7 @@ void LocationEdit::update_chrome_style()
     m_is_updating_chrome_style = false;
     update_zoom_indicator();
     update_in_use_chip_icons();
+    update_nerd_chips();
 }
 
 void LocationEdit::schedule_chrome_style_update()
@@ -1342,7 +1512,7 @@ void LocationEdit::update_location_icon()
         m_shows_site_settings_button = true;
         m_leading_icon_button->setIconSize({ 16, 16 });
         m_leading_icon_button->setFixedSize(LOCATION_SITE_SETTINGS_BUTTON_WIDTH, LOCATION_PILL_HEIGHT);
-        m_leading_icon_button->setToolTip("Site settings");
+        m_leading_icon_button->setToolTip(site_settings_tooltip());
         show_indicator(LOCATION_TEXT_MARGIN_FOR_TEXT_X);
     };
 
@@ -1434,7 +1604,7 @@ void LocationEdit::update_zoom_indicator()
     }
 
     m_zoom_indicator_button->setText(m_zoom_action->text());
-    m_zoom_indicator_button->setToolTip(m_zoom_action->toolTip());
+    m_zoom_indicator_button->setToolTip(zoom_indicator_tooltip());
 
     auto width = max(LOCATION_ZOOM_CHIP_MIN_WIDTH, m_zoom_indicator_button->fontMetrics().horizontalAdvance(m_zoom_indicator_button->text()) + LOCATION_PILL_HORIZONTAL_PADDING);
     m_zoom_indicator_button->setFixedSize(width, LOCATION_PILL_HEIGHT);
@@ -1568,6 +1738,7 @@ void LocationEdit::set_url(Optional<URL::URL> url)
     }
 
     update_location_icon();
+    update_nerd_chips();
 }
 
 void LocationEdit::show_full_url_preserving_display_selection()
@@ -1716,11 +1887,163 @@ void LocationEdit::set_shows_host_only(bool shows_host_only)
         setCursorPosition(0);
         highlight_location();
     }
+    update_nerd_chips();
 }
 
 void LocationEdit::set_suggestions_host(QWidget* host)
 {
     m_autocomplete->set_host(host);
+}
+
+void LocationEdit::set_suggestions_above(bool above)
+{
+    m_autocomplete->set_lists_above_anchor(above);
+}
+
+void LocationEdit::nerd_mode_changed()
+{
+    update_nerd_mode();
+}
+
+void LocationEdit::config_variable_changed(WebView::ConfigVariableID id)
+{
+    if (id == WebView::ConfigVariableID::NerdModeShowAddressBarStats)
+        update_nerd_mode();
+}
+
+bool LocationEdit::shows_nerd_address_bar_stats() const
+{
+    return m_shows_nerd_address_bar_stats;
+}
+
+void LocationEdit::set_nerd_interest(NerdTelemetry::Interest interest)
+{
+    m_nerd_interest = AK::move(interest);
+    m_nerd_interest.set_demand(m_shows_nerd_address_bar_stats ? WebView::NerdStatsDemand::Navigation : WebView::NerdStatsDemand::None);
+}
+
+// NB: The chips are asked for whenever Nerd Mode and its address bar figures are on, even while they stand aside for
+//     editing or a narrow field, as a change of demand starts the page's collection afresh and drops what it had.
+void LocationEdit::update_nerd_mode()
+{
+    m_shows_nerd_address_bar_stats = m_settings.nerd_mode() && m_settings.config_variable_as_bool(WebView::ConfigVariableID::NerdModeShowAddressBarStats);
+    m_nerd_interest.set_demand(m_shows_nerd_address_bar_stats ? WebView::NerdStatsDemand::Navigation : WebView::NerdStatsDemand::None);
+    update_nerd_chips();
+    update_nerd_tags();
+}
+
+void LocationEdit::nerd_stats_did_change()
+{
+    if (m_shows_nerd_address_bar_stats)
+        update_nerd_chips();
+}
+
+AddressBarNerdInputs LocationEdit::nerd_inputs() const
+{
+    if (!nerd_inputs_provider)
+        return {};
+    return nerd_inputs_provider();
+}
+
+int LocationEdit::nerd_chips_width() const
+{
+    auto width = 0;
+    for (auto* chip : { m_nerd_status_chip, m_nerd_load_time_chip }) {
+        if (chip && !chip->isHidden())
+            width += chip->width() + LOCATION_ZOOM_CHIP_GAP;
+    }
+    return width;
+}
+
+void LocationEdit::update_nerd_chips()
+{
+    if (!m_nerd_status_chip || !m_nerd_load_time_chip)
+        return;
+
+    auto allowed = address_bar_nerd_chips_are_allowed({
+        .nerd_mode = m_settings.nerd_mode(),
+        .shows_address_bar_stats = m_shows_nerd_address_bar_stats,
+        .is_editing = m_is_editing_location,
+        .url_is_hidden = m_url_is_hidden,
+        .shows_host_only = m_shows_host_only,
+        .field_width = width(),
+    });
+    AddressBarNerdChips chips;
+    if (allowed)
+        chips = address_bar_nerd_chips(m_url, nerd_inputs().navigation);
+
+    // The chips sit on the zoom chip's fill, and their text is measured against it, in every theme and in private
+    // windows, whose chrome has a palette of its own.
+    auto const& chrome = Theme::chrome(*this);
+    auto fill = composited_over(Theme::panel().control, composited_over(chrome.field, chrome.toolbar));
+    auto muted = nerd_muted_text_color(chrome.text, fill);
+    m_nerd_status_chip->set_colors(fill, nerd_status_color(chips.status_tone, muted, fill));
+    m_nerd_load_time_chip->set_colors(fill, muted);
+
+    auto changed = false;
+    auto apply = [&](NerdChip& chip, Optional<AddressBarNerdChip> const& content, bool fade_in) {
+        if (content.has_value()) {
+            changed |= chip.set_text(qstring_from_ak_string(content->text));
+            chip.set_descriptions(qstring_from_ak_string(content->accessible_name), qstring_from_ak_string(content->tooltip));
+        }
+        changed |= chip.set_shown(content.has_value(), fade_in);
+    };
+    apply(*m_nerd_status_chip, chips.status, false);
+    // The load time fades in as the page finishes loading.
+    apply(*m_nerd_load_time_chip, chips.load_time, true);
+
+    if (changed) {
+        update_text_margins();
+        update_trailing_item_positions();
+    }
+    update_nerd_tooltips();
+}
+
+QString LocationEdit::site_settings_tooltip() const
+{
+    QString tooltip = "Site settings";
+    if (!m_shows_nerd_address_bar_stats)
+        return tooltip;
+    if (auto count = nerd_inputs().blocked_request_count; count.has_value())
+        tooltip += qformatted("\nContent blocker: {}", nerd_blocked_requests_text(*count));
+    return tooltip;
+}
+
+QString LocationEdit::zoom_indicator_tooltip() const
+{
+    auto tooltip = m_zoom_action ? m_zoom_action->toolTip() : QString {};
+    if (!m_shows_nerd_address_bar_stats || !nerd_inputs_provider)
+        return tooltip;
+    auto inputs = nerd_inputs();
+    auto zoom = qstring_from_ak_string(address_bar_nerd_zoom_text(inputs.zoom_level, inputs.device_pixel_ratio));
+    return tooltip.isEmpty() ? zoom : qformatted("{}\n{}", ak_string_from_qstring(tooltip), ak_string_from_qstring(zoom));
+}
+
+void LocationEdit::update_nerd_tooltips()
+{
+    // NB: The field's own tooltip is the address in full, which only a field at rest needs, as an edited one shows it.
+    QString field_tooltip;
+    if (m_shows_nerd_address_bar_stats && !m_is_editing_location && !m_url_is_hidden && m_url.has_value() && !is_new_tab_page(*m_url, m_settings)) {
+        if (auto tooltip = address_bar_nerd_url_tooltip(*m_url); tooltip.has_value())
+            field_tooltip = qstring_from_ak_string(*tooltip);
+    }
+    if (toolTip() != field_tooltip)
+        setToolTip(field_tooltip);
+
+    if (m_shows_site_settings_button)
+        m_leading_icon_button->setToolTip(site_settings_tooltip());
+    if (m_zoom_action && !m_zoom_indicator_button->isHidden())
+        m_zoom_indicator_button->setToolTip(zoom_indicator_tooltip());
+}
+
+// The suggestions' tags show where the field's figures do. A page's visits are shown only where the history the
+// suggestions come from is the tab's own browsing scope's.
+void LocationEdit::update_nerd_tags()
+{
+    auto tags = Autocomplete::NerdTags::None;
+    if (m_shows_nerd_address_bar_stats)
+        tags = nerd_inputs().history_is_in_scope ? Autocomplete::NerdTags::SourceAndHistoryFigures : Autocomplete::NerdTags::Source;
+    m_autocomplete->set_nerd_tags(tags);
 }
 
 }

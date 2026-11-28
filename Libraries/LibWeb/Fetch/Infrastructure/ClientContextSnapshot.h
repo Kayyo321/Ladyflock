@@ -64,6 +64,11 @@ struct ClientContext {
     // The navigable of the Window that is the global object, if it has one and this process hosts the Window.
     Optional<HTML::CrossProcessId> navigable_id;
 
+    // The active document of that navigable, if it is a top-level traversable and Nerd Mode watches its page; none for
+    // a frame's Window. What the request fetches is counted for that document's tab in Nerd Mode, and only while it
+    // stays the active document.
+    Optional<HTML::CrossProcessId> top_level_document_id;
+
     // The URL a "client" referrer is determined from, or none for no referrer.
     Optional<URL::URL> referrer_source;
 

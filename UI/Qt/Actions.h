@@ -58,6 +58,7 @@ enum class ActionID {
     ToggleVerticalTabsExpanded,
 
     ToggleMenuBar,
+    ToggleNerdMode,
 
     ManageBookmarks,
     ToggleBookmark,

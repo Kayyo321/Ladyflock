@@ -70,6 +70,7 @@ void ControlConnectionFromClient::die()
 {
     m_performance_timer = nullptr;
     Request::set_performance_monitor_enabled(false);
+    Request::set_connection_details_enabled(false);
 
     if (m_disk_cache.has_value())
         m_disk_cache->set_on_estimated_size_change(nullptr);
@@ -226,23 +227,43 @@ void ControlConnectionFromClient::trust_certificate(ByteString host, u16 port, B
     add_certificate_exception(host, port, move(fingerprint));
 }
 
-void ControlConnectionFromClient::set_performance_monitor_enabled(bool enabled)
+void ControlConnectionFromClient::set_performance_monitor_enabled(bool enabled, u64 generation)
 {
+    auto starts = enabled && (!m_performance_timer || generation != m_performance_generation);
+    // NB: A new generation while reporting is on starts over, so that nothing counted for the old one is reported
+    //     under the new one.
+    if (starts && m_performance_timer)
+        Request::set_performance_monitor_enabled(false);
+    m_performance_generation = generation;
     Request::set_performance_monitor_enabled(enabled);
-    if (enabled) {
-        if (!m_performance_timer) {
-            // NB: Establish baselines for requests already in flight before enabling the monitor.
-            for (auto& connection : m_connections) {
-                for (auto& request : connection.value->m_active_requests)
-                    request.value->sample_network_usage();
-            }
-            m_last_performance_push = MonotonicTime::now();
-            m_performance_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(500), [this] { push_network_usage(); });
-            m_performance_timer->start();
-        }
-    } else {
+    if (!enabled) {
         m_performance_timer = nullptr;
+        return;
     }
+    if (!starts)
+        return;
+    // NB: Establish baselines for requests already in flight before reporting starts.
+    for (auto& connection : m_connections) {
+        for (auto& request : connection.value->m_active_requests)
+            request.value->sample_network_usage();
+    }
+    m_last_performance_push = MonotonicTime::now();
+    if (!m_performance_timer) {
+        m_performance_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(500), [this] { push_network_usage(); });
+        m_performance_timer->start();
+    } else {
+        m_performance_timer->restart();
+    }
+}
+
+void ControlConnectionFromClient::set_connection_details_enabled(bool enabled)
+{
+    Request::set_connection_details_enabled(enabled);
+}
+
+void ControlConnectionFromClient::set_network_attribution_epoch(u64 epoch)
+{
+    Request::set_network_attribution_epoch(epoch);
 }
 
 void ControlConnectionFromClient::push_network_usage()
@@ -252,7 +273,7 @@ void ControlConnectionFromClient::push_network_usage()
             request.value->sample_network_usage();
     }
     auto now = MonotonicTime::now();
-    async_network_usage(Request::take_network_usage(), (now - *m_last_performance_push).to_microseconds());
+    async_network_usage(Request::take_network_usage(), (now - *m_last_performance_push).to_microseconds(), m_performance_generation);
     m_last_performance_push = now;
 }
 

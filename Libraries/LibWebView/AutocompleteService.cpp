@@ -53,14 +53,14 @@ void AutocompleteService::unregister_client(ClientID client_id)
     m_clients.remove(client_id);
 }
 
-void AutocompleteService::query(ClientID client_id, AutocompleteQueryID query_id, String input, size_t max_suggestions, Vector<AutocompleteSuggestion> additional_suggestions)
+void AutocompleteService::query(ClientID client_id, AutocompleteQueryID query_id, String input, size_t max_suggestions, AutocompleteHistoryScope history_scope, Vector<AutocompleteSuggestion> additional_suggestions)
 {
     auto client = m_clients.find(client_id);
     if (client == m_clients.end())
         return;
     client->value->active_query_id = query_id;
 
-    Query query { client_id, query_id, move(input), max_suggestions, move(additional_suggestions) };
+    Query query { client_id, query_id, move(input), max_suggestions, move(history_scope), move(additional_suggestions) };
     MutexLocker locker(m_worker_mutex);
     m_active_queries.set(client_id, query);
     m_pending_queries.remove_all_matching([&](auto const& query) {
@@ -86,10 +86,10 @@ void AutocompleteService::cancel(ClientID client_id)
         m_interruptible_database->interrupt();
 }
 
-void AutocompleteService::record_engagement(OmniboxEngagement engagement)
+void AutocompleteService::record_engagement(String identity_id, OmniboxEngagement engagement)
 {
     MutexLocker locker(m_worker_mutex);
-    m_pending_engagements.append(move(engagement));
+    m_pending_engagements.append({ move(identity_id), move(engagement) });
     m_worker_condition.signal();
 }
 
@@ -106,27 +106,38 @@ bool AutocompleteService::query_is_current(Query const& query)
 intptr_t AutocompleteService::worker_main(Optional<ByteString> history_database_directory)
 {
     RefPtr<Database::Database> database;
-    OwnPtr<HistoryStore> history_store;
+    // NB: Each identity's history is a store of its own, opened on this connection the first time it is asked for.
+    HashMap<String, NonnullOwnPtr<HistoryStore>> history_stores;
 
     if (history_database_directory.has_value()) {
         auto database_or_error = Database::Database::create(*history_database_directory, "History"sv);
-        if (database_or_error.is_error()) {
+        if (database_or_error.is_error())
             warnln("Unable to open the omnibox history database: {}", database_or_error.error());
-        } else {
+        else
             database = database_or_error.release_value();
-            auto history_store_or_error = HistoryStore::create(*database);
+    }
+
+    auto history_store_for = [&](String const& identity_id) -> HistoryStore& {
+        if (auto it = history_stores.find(identity_id); it != history_stores.end())
+            return *it->value;
+        OwnPtr<HistoryStore> history_store;
+        if (database) {
+            auto history_store_or_error = HistoryStore::create(*database, identity_id);
             if (history_store_or_error.is_error())
                 warnln("Unable to prepare the omnibox history database: {}", history_store_or_error.error());
             else
                 history_store = history_store_or_error.release_value();
         }
-    }
-    if (!history_store)
-        history_store = HistoryStore::create();
+        if (!history_store)
+            history_store = HistoryStore::create();
+        auto& store = *history_store;
+        history_stores.set(identity_id, history_store.release_nonnull());
+        return store;
+    };
 
     while (true) {
         Optional<Query> query;
-        Vector<OmniboxEngagement> engagements;
+        Vector<PendingEngagement> engagements;
         {
             MutexLocker locker(m_worker_mutex);
             m_worker_condition.wait_while([&] {
@@ -139,8 +150,8 @@ intptr_t AutocompleteService::worker_main(Optional<ByteString> history_database_
             engagements = move(m_pending_engagements);
         }
 
-        for (auto const& engagement : engagements)
-            history_store->record_omnibox_engagement(engagement, engagement.used_at);
+        for (auto const& pending : engagements)
+            history_store_for(pending.identity_id).record_omnibox_engagement(pending.engagement, pending.engagement.used_at);
         if (!query.has_value())
             continue;
 
@@ -158,15 +169,21 @@ intptr_t AutocompleteService::worker_main(Optional<ByteString> history_database_
         if (!query_is_current(*query))
             continue;
 
+        if (!query->history_scope.has_history()) {
+            deliver(*query, move(query->additional_suggestions));
+            continue;
+        }
+
         auto preliminary_limit = autocomplete_preliminary_limit(query->max_suggestions);
-        auto history_entries = history_store->autocomplete_entries(query->input, preliminary_limit);
+        auto& history_store = history_store_for(*query->history_scope.identity_id);
+        auto history_entries = history_store.autocomplete_entries(query->input, preliminary_limit);
         if (!query_is_current(*query))
             continue;
         auto suggestions = rank_history_suggestions(query->input, move(history_entries), preliminary_limit);
         if (!query_is_current(*query))
             continue;
         suggestions.extend(query->additional_suggestions);
-        auto engagements_for_query = history_store->omnibox_engagements(query->input, 200);
+        auto engagements_for_query = history_store.omnibox_engagements(query->input, 200);
         if (!query_is_current(*query))
             continue;
         suggestions.extend(rank_engagement_suggestions(query->input, move(engagements_for_query), preliminary_limit));

@@ -22,6 +22,7 @@
 #include <LibWebView/TabPerformanceStats.h>
 #include <UI/Qt/FindInPageWidget.h>
 #include <UI/Qt/LocationEdit.h>
+#include <UI/Qt/NerdPresentation.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/WebContentView.h>
@@ -40,6 +41,8 @@ class QColorDialog;
 class QDialog;
 class QFileDialog;
 class QMessageBox;
+class QPainter;
+class QPalette;
 class QTimer;
 class QVariantAnimation;
 
@@ -73,6 +76,10 @@ struct DeferredTab {
     // The history of a discarded tab, which it restores once it is selected, and the state the Hub keeps for it.
     Optional<WebView::SessionHistorySnapshot> history;
     Optional<u64> discarded_tab_state_id;
+    // The identity whose session the tab's view had, when it was discarded this run. A tab restored from an earlier run
+    // will load in the default identity, as every new view of a window that is not private does, so it has that one.
+    // Empty when the scope is unknown.
+    Optional<String> identity_id;
 };
 
 class Popover;
@@ -101,6 +108,8 @@ public:
     }
 
     bool is_loaded() const { return m_view != nullptr; }
+    // What a tab that has not loaded shows meanwhile, which a discarded tab's restore state is part of.
+    Optional<DeferredTab> const& deferred_tab() const { return m_deferred_tab; }
     // Builds the tab's view and toolbar, and restores its history, if it hasn't loaded yet.
     void ensure_loaded();
 
@@ -156,6 +165,11 @@ public:
 
     LocationEdit& location_edit() { return *m_location_edit; }
     WebView::TabPerformanceStats const& performance_stats() const { return m_performance_stats; }
+    // The WebContent PID the last sample arrived for, so that a sample of a process the tab no longer uses is never
+    // taken for its current one. Zero while it holds none.
+    pid_t performance_stats_pid() const { return m_performance_stats_pid; }
+    // Lets go of the last sample, once its collection stopped or its process went away.
+    void clear_performance_stats();
     Optional<Compositing::CompositorLayersDescription> const& compositor_layers() const { return m_compositor_layers; }
 
     void set_window(BrowserWindow&);
@@ -195,6 +209,8 @@ public:
 public:
     void show_private_session_popover();
     void show_bookmark_popover();
+    // Opens the site settings popover at its Nerd Mode Technical details section, as the toolbar strip's chip does.
+    void show_site_settings_technical_details();
     void close_popovers();
 
     enum class FocusRingTransition : u8 {
@@ -214,6 +230,11 @@ signals:
     void microphone_in_use_changed();
     void loading_changed();
     void performance_stats_changed();
+    // Nerd Mode samples of the tab's view arrived, or were dropped (each is emitted then). Surfaces connect to these and
+    // never assign the view's callbacks, which the tab owns.
+    void navigation_stats_changed();
+    void renderer_nerd_stats_changed();
+    void compositor_frame_stats_changed();
     void url_changed();
     void loaded();
 
@@ -246,7 +267,14 @@ private:
     QWidget& site_settings_anchor() const;
     void hide_hover_label();
     bool hover_text_belongs_on_right(QPoint pointer) const;
-    QImage render_hover_text(QString const&) const;
+    // The hover text with its Nerd Mode tags after it. Over the page it is drawn with its frame; in the hover label, whose
+    // style sheet draws the frame, without.
+    enum class HoverTextFrame : u8 {
+        Drawn,
+        LeftToLabel,
+    };
+    QImage render_hover_text(QString const&, HoverTextFrame = HoverTextFrame::Drawn) const;
+    void paint_hover_text_frame(QPainter&, QPalette const&, QSize) const;
     void set_loading(bool);
     void update_tab_icon();
     int tab_index();
@@ -275,6 +303,9 @@ private:
     HyperlinkLabel* m_hover_label { nullptr };
     // The address of the hovered link, which shows over the bottom corner of the page that the pointer is not over.
     QString m_hover_text;
+    // In Nerd Mode, what the hovered link is (NerdMode.md §5.7): another origin, an insecure scheme, a script, mail, or
+    // tracking parameters that following it would strip. Taken as the link is hovered.
+    Vector<NerdHoverTag> m_hover_tags;
     bool m_hover_text_is_on_right { false };
     // Whether the view stacks the hover text above the page itself, in place of the hover label.
     bool m_hover_text_is_over_page { false };
@@ -291,7 +322,10 @@ private:
     QMenu* m_select_dropdown { nullptr };
 
     QAction* m_pin_tab_action { nullptr };
+    // The process the context menu's Inspect Process in Task Manager entry was made for as the menu opened.
+    Optional<u64> m_inspect_process_child_id;
     WebView::TabPerformanceStats m_performance_stats;
+    pid_t m_performance_stats_pid { 0 };
     Optional<Compositing::CompositorLayersDescription> m_compositor_layers;
 
     JavaScriptDialog* m_javascript_dialog { nullptr };

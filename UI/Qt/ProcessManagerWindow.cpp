@@ -12,7 +12,9 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/ProcessSnapshot.h>
+#include <LibWebView/TabNerdStats.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ElidedLabel.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/ProcessManagerWindow.h>
@@ -75,7 +77,14 @@ enum Column {
     Memory,
     PID,
     CanUnload,
+    // Nerd Mode (NerdMode.md §5.14):
+    ChildID,
+    PeakMemory,
+    Net,
+    Identity,
 };
+constexpr int STANDARD_COLUMN_COUNT = CanUnload + 1;
+constexpr int NERD_COLUMN_COUNT = Identity + 1;
 
 enum class RowKind {
     Process,
@@ -140,7 +149,9 @@ private:
         painter->setPen(is_sorted ? Theme::panel().text : Theme::panel().muted);
 
         auto text_rect = rect.adjusted(12, 0, -12, 0);
-        auto alignment = section == Name ? Qt::AlignLeft : Qt::AlignRight;
+        // NB: A header follows its column's alignment (the Identity column reads from the left like Name), so its title
+        //     stands over the values below it.
+        auto alignment = (option.textAlignment & Qt::AlignHorizontal_Mask) == Qt::AlignLeft ? Qt::AlignLeft : Qt::AlignRight;
         if (is_sorted) {
             // The order is shown by a small chevron after the name, pointing down for the largest first.
             static constexpr int chevron_size = 10;
@@ -395,16 +406,16 @@ static QString frame_name(URL::URL const& url)
 // What a row is sorted by in a column.
 QVariant sort_key(QTreeWidgetItem const* item, int column)
 {
-    if (column == Name)
-        return item->text(Name);
+    if (column == Name || column == Identity)
+        return item->text(column);
     return item->data(column, Qt::UserRole);
 }
 
 bool sorts_before(QTreeWidgetItem const* a, QTreeWidgetItem const* b, int column, Qt::SortOrder order)
 {
     auto less = [&](QTreeWidgetItem const* left, QTreeWidgetItem const* right) {
-        if (column == Name)
-            return QString::localeAwareCompare(left->text(Name), right->text(Name)) < 0;
+        if (column == Name || column == Identity)
+            return QString::localeAwareCompare(left->text(column), right->text(column)) < 0;
         if (column == CPU)
             return sort_key(left, column).toDouble() < sort_key(right, column).toDouble();
         return sort_key(left, column).toULongLong() < sort_key(right, column).toULongLong();
@@ -556,6 +567,15 @@ ProcessManagerWindow::ProcessManagerWindow(Source source)
     m_summary->setTextFormat(Qt::RichText);
     m_summary->setToolTip(tr("Total CPU and memory for all Ladyflock processes. Updates every second."));
     footer_layout->addWidget(m_summary);
+    // NB: The Nerd Mode totals take the place of the summary, and are cut short rather than widening the window.
+    m_nerd_summary = new ElidedLabel({}, Qt::ElideRight, m_footer);
+    m_nerd_summary->setObjectName("LadybirdTaskManagerSummary");
+    m_nerd_summary->hide();
+    footer_layout->addWidget(m_nerd_summary, 1);
+    m_notice = new QLabel(m_footer);
+    m_notice->setObjectName("LadybirdTaskManagerSummary");
+    m_notice->hide();
+    footer_layout->addWidget(m_notice);
     footer_layout->addStretch();
     m_end_action = new QAction(tr("End Process"), this);
     m_end_action->setEnabled(false);
@@ -585,6 +605,9 @@ ProcessManagerWindow::ProcessManagerWindow(Source source)
             QApplication::clipboard()->setText(m_processes->currentItem()->text(PID));
     });
     connect(m_processes, &QTreeWidget::itemSelectionChanged, this, &ProcessManagerWindow::update_actions);
+    // NB: A notice says why the last link selected nothing, until something else is chosen.
+    connect(m_processes, &QTreeWidget::itemSelectionChanged, m_notice, &QWidget::hide);
+    connect(m_search, &QLineEdit::textEdited, m_notice, &QWidget::hide);
 
     auto* close_shortcut = new QShortcut(QKeySequence::Close, this);
     connect(close_shortcut, &QShortcut::activated, this, &QWidget::close);
@@ -608,6 +631,9 @@ void ProcessManagerWindow::changeEvent(QEvent* event)
     QDialog::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::ThemeChange)
         update_style();
+    // NB: A minimized window stays visible to Qt, and not every platform sends it a hide event, so it stops sampling here.
+    if (event->type() == QEvent::WindowStateChange)
+        update_sampling();
 }
 
 void ProcessManagerWindow::update_style()
@@ -680,6 +706,10 @@ QTreeWidget::item {{
     auto summary_font = m_summary->font();
     summary_font.setPixelSize(12);
     m_summary->setFont(summary_font);
+    m_notice->setFont(summary_font);
+    // NB: The totals change every second, and tabular digits keep them from shifting.
+    summary_font.setFeature(QFont::Tag("tnum"), 1);
+    m_nerd_summary->setFont(summary_font);
 
     m_browser_icon = load_icon_from_uri("resource://icons/48x48/app-browser.png"sv);
     m_document_icon = create_chrome_icon(ChromeIcon::Document, panel.body);
@@ -702,14 +732,35 @@ QTreeWidget::item {{
 void ProcessManagerWindow::showEvent(QShowEvent* event)
 {
     QDialog::showEvent(event);
-    refresh();
-    m_timer->start();
+    update_sampling();
 }
 
 void ProcessManagerWindow::hideEvent(QHideEvent* event)
 {
-    m_timer->stop();
     QDialog::hideEvent(event);
+    update_sampling();
+}
+
+bool ProcessManagerWindow::is_showing() const
+{
+    return isVisible() && !isMinimized();
+}
+
+void ProcessManagerWindow::update_sampling()
+{
+    if (is_showing()) {
+        update_tab_statistics_interest();
+        if (!m_timer->isActive()) {
+            refresh();
+            m_timer->start();
+        }
+        return;
+    }
+    m_timer->stop();
+    // NB: No readings are taken while the window is hidden or minimized, so a peak covers only the time it was shown.
+    m_peak_memory_bytes.clear();
+    m_peaks_observed_since.clear();
+    update_tab_statistics_interest();
 }
 
 QIcon ProcessManagerWindow::favicon_for(WebView::ProcessPageSnapshot const& page)
@@ -741,6 +792,113 @@ void ProcessManagerWindow::refresh()
     for (auto const& process : processes)
         m_process_types.set(process.child_id, process.type);
     QLocale locale;
+
+    // Nerd Mode keeps the highest reading of each live process, and forgets the processes that are gone.
+    // NB: A process's session is looked up through its tabs, which costs something, so only when it is shown or checked.
+    m_process_scopes.clear();
+    if (m_nerd_mode || m_is_selecting_process) {
+        for (auto const& process : processes)
+            m_process_scopes.set(process.child_id, scope_of_process(process));
+    }
+    if (m_nerd_mode) {
+        if (!m_peaks_observed_since.has_value())
+            m_peaks_observed_since = UnixDateTime::now();
+        HashMap<u64, u64> peaks;
+        for (auto const& process : processes)
+            peaks.set(process.child_id, max(m_peak_memory_bytes.get(process.child_id).value_or(0), process.memory_usage_bytes));
+        m_peak_memory_bytes = AK::move(peaks);
+    }
+    auto view_details = [&](u64 view_id) -> Optional<ViewDetails> {
+        if (!m_nerd_source.view_details)
+            return {};
+        return m_nerd_source.view_details(view_id);
+    };
+    // The traffic of the given tabs together, when each has a reading and its documents all live in one process, so
+    // that it is the traffic of that process alone. Nothing for no tabs, as the traffic is then of no tab's documents.
+    struct Traffic {
+        u64 download { 0 };
+        u64 upload { 0 };
+    };
+    auto traffic_of_tabs = [&](ReadonlySpan<WebView::ProcessTabSnapshot const*> tabs) -> Optional<Traffic> {
+        if (tabs.is_empty())
+            return {};
+        Traffic traffic;
+        for (auto const* tab : tabs) {
+            auto details = view_details(tab->page.view_id);
+            if (!details.has_value() || !details->performance.has_value() || details->performance->process_count > 1)
+                return {};
+            traffic.download += details->performance->download_bytes_per_second;
+            traffic.upload += details->performance->upload_bytes_per_second;
+        }
+        return traffic;
+    };
+    auto set_net = [&](QTreeWidgetItem& item, u64 download, u64 upload) {
+        item.setText(Net, QStringLiteral("↓ %1/s  ↑ %2/s").arg(qstring_from_ak_string(WebView::format_performance_bytes(download)), qstring_from_ak_string(WebView::format_performance_bytes(upload))));
+        item.setData(Net, Qt::UserRole, static_cast<qulonglong>(download + upload));
+        item.setTextAlignment(Net, Qt::AlignRight | Qt::AlignVCenter);
+    };
+    HashMap<String, String> identity_names;
+    auto set_identity = [&](QTreeWidgetItem& item, Optional<NerdScope> const& scope) {
+        if (!scope.has_value())
+            return;
+        switch (scope->kind) {
+        case NerdScopeKind::Default:
+            item.setText(Identity, tr("Default"));
+            break;
+        case NerdScopeKind::Private:
+            item.setText(Identity, tr("Private"));
+            break;
+        case NerdScopeKind::NamedIdentity: {
+            // NB: The ID stands in for a name that is not known, as for an identity whose tabs have not loaded.
+            auto name = identity_names.ensure(scope->identity_id, [&] {
+                Optional<String> name;
+                if (m_nerd_source.identity_name)
+                    name = m_nerd_source.identity_name(scope->identity_id);
+                return name.has_value() && !name->is_empty() ? name.release_value() : scope->identity_id;
+            });
+            item.setText(Identity, qstring_from_ak_string(name));
+            item.setToolTip(Identity, tr("Identity ID: %1").arg(qstring_from_ak_string(scope->identity_id)));
+            break;
+        }
+        }
+    };
+    auto set_process_nerd_cells = [&](QTreeWidgetItem& item, WebView::ProcessSnapshot const& process) {
+        // NB: The UI of a browser whose Hub runs apart has no child ID of its own, only a placeholder.
+        if (process.child_id != NumericLimits<u64>::max()) {
+            item.setText(ChildID, QString::number(process.child_id));
+            item.setData(ChildID, Qt::UserRole, static_cast<qulonglong>(process.child_id));
+            item.setTextAlignment(ChildID, Qt::AlignRight | Qt::AlignVCenter);
+        }
+
+        auto peak = m_peak_memory_bytes.get(process.child_id).value_or(process.memory_usage_bytes);
+        auto peak_text = locale.formattedDataSize(peak, 1, QLocale::DataSizeTraditionalFormat);
+        QStringList peak_tooltip;
+        if (m_peaks_observed_since.has_value())
+            peak_tooltip.append(tr("Highest of the readings taken each second since %1: %2").arg(qstring_from_ak_string(m_peaks_observed_since->to_byte_string("%Y-%m-%dT%H:%M:%SZ"sv, UnixDateTime::LocalTime::No)), peak_text));
+        // NB: The memory limit holds each WebContent process to itself, and no other kind of process.
+        auto limit = m_nerd_source.web_content_memory_limit_bytes;
+        if (process.type == WebView::ProcessType::WebContent) {
+            if (auto percent = WebView::percent_of_memory_limit(peak, limit); percent.has_value())
+                peak_text += QStringLiteral(" (%1%)").arg(locale.toString(*percent, 'f', 1));
+            if (auto percent = WebView::percent_of_memory_limit(process.memory_usage_bytes, limit); percent.has_value())
+                peak_tooltip.append(tr("Now %1% of the %2 limit for each page process").arg(locale.toString(*percent, 'f', 1), locale.formattedDataSize(limit, 1, QLocale::DataSizeTraditionalFormat)));
+        }
+        item.setText(PeakMemory, peak_text);
+        item.setToolTip(PeakMemory, peak_tooltip.join('\n'));
+        item.setData(PeakMemory, Qt::UserRole, static_cast<qulonglong>(peak));
+        item.setTextAlignment(PeakMemory, Qt::AlignRight | Qt::AlignVCenter);
+
+        // A process's traffic is that of the tabs it hosts, when it hosts all of their documents and no other tab's.
+        if (process.type == WebView::ProcessType::WebContent && process.frames.is_empty()) {
+            Vector<WebView::ProcessTabSnapshot const*> tabs;
+            for (auto const& tab : process.tabs)
+                tabs.append(&tab);
+            if (auto traffic = traffic_of_tabs(tabs); traffic.has_value())
+                set_net(item, traffic->download, traffic->upload);
+        }
+
+        set_identity(item, m_process_scopes.get(process.child_id).value_or({}));
+    };
 
     HashMap<u64, WebView::ProcessSnapshot const*> processes_by_child_id;
     for (auto const& process : processes)
@@ -884,6 +1042,8 @@ void ProcessManagerWindow::refresh()
         item->setData(PID, Qt::UserRole, static_cast<qlonglong>(process.pid));
         item->setData(PID, ChildIDRole, static_cast<qulonglong>(process.child_id));
         set_numbers(*item, process.cpu_percent, process.memory_usage_bytes);
+        if (m_nerd_mode)
+            set_process_nerd_cells(*item, process);
         Vector<WebView::ProcessTabSnapshot const*> process_tabs;
         for (auto const& tab : process.tabs) {
             auto title = tab.title.is_empty() ? tr("Untitled") : qstring_from_utf16_string(tab.title);
@@ -893,6 +1053,13 @@ void ProcessManagerWindow::refresh()
             tab_item->setToolTip(Name, title);
             tab_item->setIcon(Name, favicon_for(tab.page));
             set_can_unload(*tab_item, { &tab });
+            if (m_nerd_mode) {
+                if (auto details = view_details(tab.page.view_id); details.has_value()) {
+                    if (details->performance.has_value())
+                        set_net(*tab_item, details->performance->download_bytes_per_second, details->performance->upload_bytes_per_second);
+                    set_identity(*tab_item, details->scope);
+                }
+            }
             process_tabs.append(&tab);
         }
         set_can_unload(*item, process_tabs);
@@ -985,10 +1152,31 @@ void ProcessManagerWindow::refresh()
                 note.append(site.frame_count == 1 ? tr("1 embedded frame") : tr("%1 embedded frames").arg(site.frame_count));
             item->setData(Name, NoteRole, note.join(QStringLiteral(" · ")));
             set_numbers(*item, site.cpu, site.memory);
+            if (m_nerd_mode) {
+                // A site is listed apart for each browsing session, so its processes name one when they name any.
+                Optional<NerdScope> site_scope;
+                bool scopes_agree = true;
+                for (auto const* process : site.processes) {
+                    auto scope = m_process_scopes.get(process->child_id).value_or({});
+                    if (!scope.has_value())
+                        continue;
+                    if (site_scope.has_value() && *site_scope != *scope)
+                        scopes_agree = false;
+                    site_scope = scope;
+                }
+                if (scopes_agree)
+                    set_identity(*item, site_scope);
+            }
             Vector<WebView::ProcessTabSnapshot const*> site_tabs;
             for (auto const* process : site.processes) {
                 for (auto const& tab : process->tabs)
                     site_tabs.append(&tab);
+            }
+            // A site's traffic is that of its tabs, when it has no frames in another site's tabs, whose traffic is
+            // counted with those tabs.
+            if (m_nerd_mode && site.frame_count == 0) {
+                if (auto traffic = traffic_of_tabs(site_tabs); traffic.has_value())
+                    set_net(*item, traffic->download, traffic->upload);
             }
             set_can_unload(*item, site_tabs);
             site_items.append(item);
@@ -1035,13 +1223,217 @@ void ProcessManagerWindow::refresh()
             .arg(value(locale.formattedDataSize(total_memory, 1, QLocale::DataSizeTraditionalFormat)))
             .arg(sites.size() == 1 ? tr("1 site") : tr("%1 sites").arg(sites.size()))
             .arg(processes.size() == 1 ? tr("1 process") : tr("%1 processes").arg(processes.size())));
+    if (m_nerd_mode) {
+        auto nerd_summary = task_manager_nerd_summary_text(processes, locale);
+        m_nerd_summary->setText(nerd_summary);
+        m_nerd_summary->setToolTip(nerd_summary);
+        m_nerd_summary->setAccessibleName(nerd_summary);
+    }
+}
+
+QString task_manager_nerd_summary_text(ReadonlySpan<WebView::ProcessSnapshot> processes, QLocale const& locale)
+{
+    Vector<WebView::ProcessTelemetryReading> readings;
+    readings.ensure_capacity(processes.size());
+    for (auto const& process : processes) {
+        readings.append({
+            .pid = process.pid,
+            .type = process.type,
+            .memory_bytes = process.memory_usage_bytes,
+            .cpu_percent = process.cpu_percent,
+        });
+    }
+    auto summary = WebView::summarize_browser_telemetry(readings);
+    QStringList types;
+    for (auto const& type : summary.by_process_type)
+        types.append(QStringLiteral("%1 %2").arg(type.count).arg(qstring_from_ak_string(WebView::process_name_from_type(type.type))));
+    auto count = summary.total_process_count == 1 ? QObject::tr("1 process") : QObject::tr("%1 processes").arg(summary.total_process_count);
+    if (!types.isEmpty())
+        count += QStringLiteral(" (%1)").arg(types.join(QStringLiteral(", ")));
+    return QObject::tr("Total: %1 RAM · %2% CPU · %3")
+        .arg(locale.formattedDataSize(summary.total_memory_bytes, 2, QLocale::DataSizeTraditionalFormat))
+        .arg(locale.toString(summary.total_cpu_percent, 'f', 1))
+        .arg(count);
+}
+
+void ProcessManagerWindow::set_nerd_source(NerdSource source)
+{
+    m_nerd_source = AK::move(source);
+    m_wants_tab_statistics = false;
+    update_tab_statistics_interest();
+    refresh();
+}
+
+void ProcessManagerWindow::set_nerd_mode(bool enabled)
+{
+    if (m_nerd_mode == enabled)
+        return;
+    m_nerd_mode = enabled;
+    // NB: What Nerd Mode kept goes with it (NerdMode.md rule 2).
+    m_peak_memory_bytes.clear();
+    m_peaks_observed_since.clear();
+    // The window opens wide enough for the extra columns when it has not been shown yet. The eight fixed columns take
+    // 890 px, so this leaves the stretching Name column room for a process or site name instead of a few letters.
+    if (enabled && !isVisible() && width() < 1180)
+        resize(1180, height());
+    update_nerd_columns();
+    update_tab_statistics_interest();
+    refresh();
+}
+
+void ProcessManagerWindow::update_nerd_columns()
+{
+    auto* header = m_processes->header();
+    if (!m_nerd_mode) {
+        if (m_processes->columnCount() == STANDARD_COLUMN_COUNT)
+            return;
+        if (header->sortIndicatorSection() >= STANDARD_COLUMN_COUNT)
+            header->setSortIndicator(Memory, Qt::DescendingOrder);
+        m_processes->setColumnCount(STANDARD_COLUMN_COUNT);
+        m_nerd_summary->hide();
+        m_summary->show();
+    } else {
+        if (m_processes->columnCount() == NERD_COLUMN_COUNT)
+            return;
+        m_processes->setColumnCount(NERD_COLUMN_COUNT);
+        auto* header_item = m_processes->headerItem();
+        header_item->setText(ChildID, tr("Child ID"));
+        header_item->setText(PeakMemory, tr("Peak / % Limit"));
+        header_item->setText(Net, tr("Net"));
+        header_item->setText(Identity, tr("Identity / Session"));
+        header_item->setToolTip(ChildID, tr("The browser's own ID for the process, which a later process never reuses as it may a PID"));
+        header_item->setToolTip(PeakMemory, tr("The most memory the process was seen to use since this window was last opened, and how much of the limit for each page process that is"));
+        header_item->setToolTip(Net, tr("Download and upload rate of the tabs a process or site hosts in full"));
+        header_item->setToolTip(Identity, tr("The browsing session of the pages a process shows"));
+        struct NerdColumn {
+            Column column;
+            int width;
+        };
+        for (auto [column, width] : { NerdColumn { ChildID, 76 }, NerdColumn { PeakMemory, 140 }, NerdColumn { Net, 150 }, NerdColumn { Identity, 128 } }) {
+            header->setSectionResizeMode(column, QHeaderView::Interactive);
+            m_processes->setColumnWidth(column, width);
+            header_item->setTextAlignment(column, (column == Identity ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter);
+        }
+        // NB: The columns are added last, and shown beside the ones they tell more about.
+        Column order[] { Name, CPU, Memory, PeakMemory, Net, PID, ChildID, Identity, CanUnload };
+        for (int visual = 0; visual < static_cast<int>(array_size(order)); ++visual)
+            header->moveSection(header->visualIndex(order[visual]), visual);
+        m_summary->hide();
+        m_nerd_summary->show();
+    }
+
+    // NB: Numbers in the extra columns change every second, and tabular digits keep them in place.
+    auto font = m_processes->font();
+    if (m_nerd_mode)
+        font.setFeature(QFont::Tag("tnum"), 1);
+    else
+        font.unsetFeature(QFont::Tag("tnum"));
+    m_processes->setFont(font);
+}
+
+void ProcessManagerWindow::update_tab_statistics_interest()
+{
+    auto wants = m_nerd_mode && is_showing() && m_nerd_source.view_details;
+    if (wants == m_wants_tab_statistics)
+        return;
+    m_wants_tab_statistics = wants;
+    if (m_nerd_source.set_wants_tab_statistics)
+        m_nerd_source.set_wants_tab_statistics(wants);
+}
+
+Optional<NerdScope> ProcessManagerWindow::scope_of_process(WebView::ProcessSnapshot const& process) const
+{
+    if (process.is_private == WebView::IsPrivate::Yes)
+        return NerdScope::from(WebView::IsPrivate::Yes, {});
+    if (!m_nerd_source.view_details)
+        return {};
+    // NB: Only the views a process shows tell whose it is. "Not private" alone could be any identity's.
+    Optional<NerdScope> scope;
+    auto add_view = [&](u64 view_id) {
+        auto details = m_nerd_source.view_details(view_id);
+        if (!details.has_value() || !details->scope.has_value())
+            return false;
+        if (scope.has_value() && *scope != *details->scope)
+            return false;
+        scope = details->scope;
+        return true;
+    };
+    for (auto const& tab : process.tabs) {
+        if (!add_view(tab.page.view_id))
+            return {};
+    }
+    if (process.page.has_value() && !add_view(process.page->view_id))
+        return {};
+    return scope;
+}
+
+void ProcessManagerWindow::show_notice(QString const& text)
+{
+    m_notice->setText(text);
+    m_notice->setAccessibleName(text);
+    m_notice->show();
+}
+
+TaskManagerSelection ProcessManagerWindow::select_process(u64 child_id, NerdScope const& requester)
+{
+    // NB: The Task Manager lists every session's processes, which a private or named identity's surface may not show.
+    if (!nerd_scope_policy(requester.kind).task_manager_links)
+        return TaskManagerSelection::OutOfScope;
+
+    m_is_selecting_process = true;
+    refresh();
+    m_is_selecting_process = false;
+    if (!m_process_types.contains(child_id)) {
+        show_notice(tr("That process is no longer running."));
+        return TaskManagerSelection::Unavailable;
+    }
+    if (auto scope = m_process_scopes.get(child_id).value_or({}); scope.has_value() && *scope != requester) {
+        show_notice(tr("That process belongs to another browsing session."));
+        return TaskManagerSelection::OutOfScope;
+    }
+
+    auto find = [&](auto& self, QTreeWidgetItem* item) -> QTreeWidgetItem* {
+        if (row_kind(item) == RowKind::Process && item->data(PID, ChildIDRole).toULongLong() == child_id)
+            return item;
+        for (int i = 0; i < item->childCount(); ++i) {
+            if (auto* found = self(self, item->child(i)))
+                return found;
+        }
+        return nullptr;
+    };
+    QTreeWidgetItem* item = nullptr;
+    for (int i = 0; i < m_processes->topLevelItemCount() && !item; ++i)
+        item = find(find, m_processes->topLevelItem(i));
+    if (!item) {
+        show_notice(tr("That process is no longer running."));
+        return TaskManagerSelection::Unavailable;
+    }
+
+    // A search that hides the process gives way to it.
+    if (item->isHidden() || (item->parent() && item->parent()->isHidden())) {
+        m_search->clear();
+        apply_filter();
+    }
+    for (auto* parent = item->parent(); parent; parent = parent->parent()) {
+        if (row_kind(parent) == RowKind::Site)
+            m_expanded_sites.set(ak_string_from_qstring(parent->data(Name, SiteKeyRole).toString()));
+        parent->setExpanded(true);
+    }
+    m_notice->hide();
+    m_processes->setCurrentItem(item);
+    item->setSelected(true);
+    m_processes->scrollToItem(item);
+    m_processes->setFocus();
+    update_actions();
+    return TaskManagerSelection::Selected;
 }
 
 void ProcessManagerWindow::apply_filter()
 {
     auto query = m_search->text().trimmed();
     auto matches = [&](QTreeWidgetItem* item) {
-        return item->text(Name).contains(query, Qt::CaseInsensitive) || item->text(PID).contains(query);
+        return item->text(Name).contains(query, Qt::CaseInsensitive) || item->text(PID).contains(query)
+            || (m_nerd_mode && (item->text(ChildID).contains(query) || item->text(Identity).contains(query, Qt::CaseInsensitive)));
     };
     auto filter = [&](auto& self, QTreeWidgetItem* item) -> bool {
         auto kind = row_kind(item);

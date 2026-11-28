@@ -316,6 +316,39 @@
                 font-size: 11px;
                 white-space: pre-wrap;
             }
+
+            /* Nerd Mode (NerdMode.md §5.13) shows what each report says of its crash, inline under its row. */
+            :root:not(.nerd-mode) .nerd-only,
+            .nerd-only[hidden] {
+                display: none;
+            }
+
+            .report-nerd {
+                margin: -6px 0 0;
+                padding: 0 16px 10px 38px;
+
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                overflow-wrap: anywhere;
+            }
+
+            .report-nerd-list {
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+
+                margin: 0;
+                padding: 0;
+                list-style: none;
+
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                overflow-wrap: anywhere;
+            }
         </style>
     </head>
     <body>
@@ -349,7 +382,9 @@
                     <button class="quiet-button report-delete">Delete</button>
                     <button class="quiet-button report-send">Send</button>
                 </div>
+                <p class="report-nerd nerd-only"></p>
                 <div class="report-details">
+                    <ul class="report-nerd-list nerd-only" aria-label="Each report of this crash"></ul>
                     <label class="report-note">
                         What were you doing? (optional)
                         <textarea maxlength="4096"></textarea>
@@ -423,6 +458,52 @@
                 if (group.names.length === 1) return when;
                 if (!when) return `${group.names.length} times`;
                 return `${group.names.length} times · last ${when.charAt(0).toLowerCase()}${when.slice(1)}`;
+            }
+
+            function setNerdMode(enabled) {
+                document.documentElement.classList.toggle("nerd-mode", enabled === true);
+            }
+
+            function formatBytes(bytes) {
+                if (bytes < 1000) return `${bytes} B`;
+                if (bytes < 1000 * 1000) return `${(bytes / 1000).toFixed(1)} KB`;
+                return `${(bytes / (1000 * 1000)).toFixed(1)} MB`;
+            }
+
+            // What one report says of its crash: the process type, the signal or exit status, the exact time in UTC and
+            // the size of the saved report. A report that does not say one of them leaves it out.
+            function describeReportForNerds(report) {
+                const parts = [];
+                if (report.processType) parts.push(report.processType);
+                if (report.signal)
+                    parts.push(report.signalNumber !== undefined ? `${report.signal} (${report.signalNumber})` : report.signal);
+                if (report.exitCode) parts.push(`exit ${report.exitCode}`);
+                if (report.crashedAt !== undefined) parts.push(new Date(report.crashedAt).toISOString());
+                if (report.sizeBytes !== undefined) parts.push(formatBytes(report.sizeBytes));
+                return parts.join(" · ");
+            }
+
+            function updateNerdDetails(card, group) {
+                const reports = Array.isArray(group.reports) ? group.reports : [];
+                const latest = reports.length ? describeReportForNerds(reports[0]) : "";
+                const line = card.querySelector(".report-nerd");
+                line.textContent = reports.length > 1 ? `${latest} · latest of ${reports.length}` : latest;
+                line.hidden = latest === "";
+
+                const list = card.querySelector(".report-nerd-list");
+                const items = reports.length > 1 ? reports.map(describeReportForNerds).filter(Boolean) : [];
+                const key = JSON.stringify(items);
+                if (list.dataset.items !== key) {
+                    list.dataset.items = key;
+                    list.replaceChildren(
+                        ...items.map(text => {
+                            const item = document.createElement("li");
+                            item.textContent = text;
+                            return item;
+                        })
+                    );
+                }
+                list.hidden = items.length === 0;
             }
 
             function tickedWebsites(card) {
@@ -544,6 +625,7 @@
                 card.querySelector("textarea").disabled = !sendingEnabled || group.isSending;
 
                 updateWebsites(card, group);
+                updateNerdDetails(card, group);
 
                 const expanded =
                     card.classList.contains("expanded") || (groups.length === 1 && !collapsedByUser.has(group.id));
@@ -597,7 +679,9 @@
             });
 
             document.addEventListener("WebUIMessage", event => {
-                if (event.detail.name === "reportSubmissionState") {
+                if (event.detail.name === "nerdModeChanged") {
+                    setNerdMode(event.detail.data);
+                } else if (event.detail.name === "reportSubmissionState") {
                     sendingEnabled = Boolean(event.detail.data);
                     render();
                 } else if (event.detail.name === "loadReports") {

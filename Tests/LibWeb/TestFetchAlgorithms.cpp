@@ -1914,6 +1914,8 @@ static Vector<NetworkActivity> each_network_activity(u64 request_id)
             .referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer,
             .is_navigation_request = false,
             .priority = Web::Fetch::Infrastructure::RequestPriority::High,
+            .top_level_document_id = {},
+            .is_top_level_navigation_request = false,
         },
     });
     activities.append({

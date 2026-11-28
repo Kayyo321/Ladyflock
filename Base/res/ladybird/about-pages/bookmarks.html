@@ -263,6 +263,60 @@
                 border-radius: 2px;
             }
 
+            /* Nerd Mode's summary and per-row lines. Their numbers keep their width as they change. */
+            .nerd-text {
+                color: var(--muted);
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                font-size: 11px;
+                font-variant-numeric: tabular-nums;
+                line-height: 1.5;
+            }
+
+            .bookmarks-nerd-summary {
+                display: none;
+                align-self: flex-start;
+                width: fit-content;
+                max-width: 100%;
+                box-sizing: border-box;
+                margin: -4px 0 12px;
+                padding: 2px 10px;
+                border-radius: 999px;
+                background-color: var(--control);
+                overflow-wrap: anywhere;
+            }
+
+            body.nerd-mode .bookmarks-nerd-summary {
+                display: block;
+            }
+
+            .row-nerd {
+                display: none;
+            }
+
+            /* In Nerd Mode a row takes a second line. The columns keep the first line's layout, so the title, detail
+               and button stay on one line however narrow the page is. */
+            body.nerd-mode .row {
+                display: grid;
+                grid-template-columns: 16px minmax(0, 340px) minmax(0, 1fr) 26px;
+                align-items: center;
+                gap: 0 12px;
+                height: auto;
+                min-height: 34px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                box-sizing: border-box;
+            }
+
+            /* The line starts under the title and stays above the title's link so its text can be selected. */
+            body.nerd-mode .row-nerd {
+                display: block;
+                position: relative;
+                z-index: 1;
+                grid-column: 2 / -1;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
             .empty {
                 padding: 40px 20px;
                 color: var(--muted);
@@ -316,6 +370,7 @@
                 <input type="file" id="import-file" accept=".html,text/html" hidden />
             </header>
 
+            <div class="bookmarks-nerd-summary nerd-text" id="bookmarks-nerd-summary"></div>
             <div class="rows" id="rows" role="list"></div>
         </main>
 
@@ -329,10 +384,77 @@
             let CURRENT_FOLDER_ID = null;
             let DRAGGED_ITEM_ID = null;
             let SEARCH_QUERY = "";
+            // The favicons the browser keeps for bookmarks, which it reports only while Nerd Mode is on.
+            let FAVICON_STATS = null;
+
+            const countFormatter = new Intl.NumberFormat([], { maximumFractionDigits: 0 });
+            const sizeFormatter = new Intl.NumberFormat([], { maximumFractionDigits: 1 });
 
             const foldersNav = document.getElementById("folders");
             const rowsContainer = document.getElementById("rows");
             const folderTitle = document.getElementById("folder-title");
+            const nerdSummary = document.getElementById("bookmarks-nerd-summary");
+
+            function setNerdMode(enabled) {
+                document.body.classList.toggle("nerd-mode", enabled === true);
+            }
+
+            function isoTimestamp(milliseconds) {
+                return new Date(milliseconds).toISOString().replace(/\.\d{3}Z$/, "Z");
+            }
+
+            function byteSizeLabel(bytes) {
+                if (bytes < 1000) return `${countFormatter.format(bytes)} B`;
+                if (bytes < 1000 ** 2) return `${sizeFormatter.format(bytes / 1000)} KB`;
+                return `${sizeFormatter.format(bytes / 1000 ** 2)} MB`;
+            }
+
+            function countItems(items, totals = { bookmarks: 0, folders: 0 }) {
+                for (const item of items) {
+                    if (item.type === "folder") {
+                        ++totals.folders;
+                        countItems(item.children || [], totals);
+                    } else {
+                        ++totals.bookmarks;
+                    }
+                }
+                return totals;
+            }
+
+            function renderNerdSummary() {
+                const totals = countItems(BOOKMARKS);
+                const parts = [
+                    `${countFormatter.format(totals.bookmarks)} ${totals.bookmarks === 1 ? "bookmark" : "bookmarks"}`,
+                    `${countFormatter.format(totals.folders)} ${totals.folders === 1 ? "folder" : "folders"}`,
+                ];
+                if (FAVICON_STATS) {
+                    const count = FAVICON_STATS.faviconCount;
+                    parts.push(
+                        `${countFormatter.format(count)} cached ${count === 1 ? "favicon" : "favicons"} (${byteSizeLabel(FAVICON_STATS.faviconBytes)})`
+                    );
+                }
+                nerdSummary.textContent = parts.join(" · ");
+            }
+
+            function itemNerdText(item) {
+                const parts = [];
+                if (item.type !== "folder" && item.url) parts.push(item.url);
+                parts.push(`id: ${item.id}`);
+                if (item.dateAdded > 0) parts.push(`added: ${isoTimestamp(item.dateAdded)}`);
+                if (item.lastModified > 0) parts.push(`modified: ${isoTimestamp(item.lastModified)}`);
+                if (item.type === "folder") {
+                    const count = (item.children || []).length;
+                    parts.push(`${countFormatter.format(count)} ${count === 1 ? "item" : "items"}`);
+                } else if (item.faviconHash) {
+                    parts.push(`favicon: ${item.faviconHash.slice(0, 8)}`);
+                }
+                return parts.join(" · ");
+            }
+
+            function setFaviconStats(data) {
+                if (typeof data?.faviconCount === "number" && typeof data?.faviconBytes === "number")
+                    FAVICON_STATS = { faviconCount: data.faviconCount, faviconBytes: data.faviconBytes };
+            }
 
             function createElement(tagName, properties = {}, children = []) {
                 const element = document.createElement(tagName);
@@ -553,12 +675,15 @@
                 moreButton.addEventListener("click", event => showContextMenu(event, item, parentId, moreButton));
                 row.append(moreButton);
 
+                row.append(createElement("div", { className: "row-nerd nerd-text", textContent: itemNerdText(item) }));
+
                 row.addEventListener("contextmenu", event => showContextMenu(event, item, parentId));
                 setUpDragAndDrop(row, item, index);
                 rowsContainer.append(row);
             }
 
             function render() {
+                renderNerdSummary();
                 for (const link of foldersNav.querySelectorAll(".folder-link")) link.remove();
                 renderFolderLink(null, 0);
 
@@ -622,9 +747,17 @@
             });
 
             document.addEventListener("WebUIMessage", event => {
-                if (event.detail.name === "loadBookmarks") {
-                    BOOKMARKS = event.detail.data;
+                const { name, data } = event.detail;
+                if (name === "loadBookmarks") {
+                    setNerdMode(data.nerdMode);
+                    setFaviconStats(data);
+                    BOOKMARKS = data.items;
                     render();
+                } else if (name === "nerdModeChanged") {
+                    setNerdMode(data);
+                } else if (name === "bookmarkStats") {
+                    setFaviconStats(data);
+                    renderNerdSummary();
                 }
             });
 

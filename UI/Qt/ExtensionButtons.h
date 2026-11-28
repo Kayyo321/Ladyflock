@@ -53,6 +53,11 @@ public:
     // cut out of the surface it sits on.
     static void paint_update_hint(QPainter&, QPointF center, qreal radius, QColor surface);
     void close_menu();
+    // Nerd Mode (NerdMode.md §5.12) adds what the browser knows of each extension to its tooltip.
+    void set_nerd_mode(bool);
+    // "uBlock Origin", then its ID, whether it is enabled and pinned, and what it attaches to the browser: a toolbar
+    // action, a sidebar or an options page. The installed version is not known to the toolbar, so it is not shown.
+    static QString nerd_tooltip_text(Hub::ExtensionItem const&);
     QWidget& anchor_for(String const&) const;
 
     Function<void(String const&)> on_invoke;
@@ -73,6 +78,7 @@ private:
     QPointer<QMenu> m_menu;
     Vector<Hub::ExtensionItem> m_items;
     int m_pin_capacity { 0 };
+    bool m_nerd_mode { false };
 };
 
 }

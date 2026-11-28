@@ -44,6 +44,7 @@
 #include <LibWebView/ReportSubmission.h>
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/TabNerdStats.h>
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/WebCompatReport.h>
@@ -102,6 +103,9 @@ ConnectionFromUI::ConnectionFromUI(NonnullOwnPtr<IPC::Transport> transport)
         },
     });
     (void)WebView::TabPerformanceMonitor::the();
+    WebView::BrowserNerdStats::the().on_browser_telemetry = [this](WebView::BrowserTelemetrySnapshot const& snapshot) {
+        async_app_browser_telemetry(snapshot);
+    };
 
     auto& browser_process = Application::the().browser_process();
     browser_process.on_new_tab = [this](auto const& urls) { async_app_open_new_tab(urls); };
@@ -116,6 +120,9 @@ ConnectionFromUI::ConnectionFromUI(NonnullOwnPtr<IPC::Transport> transport)
 ConnectionFromUI::~ConnectionFromUI()
 {
     Application::privacy_policy_coordinator().on_policy_committed = nullptr;
+    // NB: Without a UI, nothing shows Nerd Mode, so nothing is collected for it.
+    WebView::BrowserNerdStats::the().on_browser_telemetry = nullptr;
+    WebView::BrowserNerdStats::the().set_demand(WebView::NerdStatsDemand::None);
     WebView::InspectorSession::set_ui_callbacks({});
     WebView::ApplicationWebUI::set_callbacks({});
     Application::settings().on_persist = nullptr;
@@ -307,9 +314,9 @@ void ConnectionFromUI::resume_download(u64 id)
     Application::the().file_downloader().resume_download(id);
 }
 
-void ConnectionFromUI::prune_inactive_downloads(WebView::IsPrivate is_private)
+void ConnectionFromUI::prune_inactive_downloads_of_identity(WebView::IsPrivate is_private, String identity_id)
 {
-    (void)Application::the().file_downloader().prune_inactive_downloads(is_private);
+    (void)Application::the().file_downloader().prune_inactive_downloads_of_owner(WebView::FileDownloader::owner_for(is_private, identity_id));
 }
 
 void ConnectionFromUI::pause_active_downloads()
@@ -787,23 +794,28 @@ Messages::HubServer::WebUiExtensionsSnapshotResponse ConnectionFromUI::web_ui_ex
         if (auto encoded = encode_base64(png.value().bytes()); !encoded.is_error())
             icons.set(ext->extension_id, encoded.release_value());
     }
-    if (!icons.is_empty()) {
-        if (auto list = summary.get_array("extensions"sv); list.has_value()) {
-            JsonArray pictured;
-            for (auto const& value : list->values()) {
-                if (!value.is_object()) {
-                    pictured.must_append(value);
-                    continue;
-                }
-                auto item = value.as_object();
-                if (auto id = item.get_string("extension_id"sv); id.has_value()) {
-                    if (auto icon = icons.get(*id); icon.has_value())
-                        item.set("iconBase64Png"sv, *icon);
-                }
-                pictured.must_append(move(item));
+    // NB: Nerd Mode's Extensions widget shows each extension's manifest version, and whether its background context
+    //     runs now. An extension without one gets no background_active, rather than a claim that it is idle.
+    if (auto list = summary.get_array("extensions"sv); list.has_value()) {
+        JsonArray pictured;
+        for (auto const& value : list->values()) {
+            if (!value.is_object()) {
+                pictured.must_append(value);
+                continue;
             }
-            summary.set("extensions"sv, move(pictured));
+            auto item = value.as_object();
+            if (auto id = item.get_string("extension_id"sv); id.has_value()) {
+                if (auto icon = icons.get(*id); icon.has_value())
+                    item.set("iconBase64Png"sv, *icon);
+                if (auto extension = manager.extension_by_id(*id); extension.has_value()) {
+                    item.set("manifest_version"sv, to_underlying(extension->manifest.manifest_version()));
+                    if (extension->manifest.background().has_value())
+                        item.set("background_active"sv, manager.is_background_running(*id));
+                }
+            }
+            pictured.must_append(move(item));
         }
+        summary.set("extensions"sv, move(pictured));
     }
     result.set("summary"sv, move(summary));
     return JsonValue { move(result) };
@@ -1298,6 +1310,8 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
     state.profile_identity = profile.paths().identity;
     state.profile_is_temporary = profile.is_temporary();
     state.privacy_network_mode = Application::privacy_policy_coordinator().network_mode(Application::default_session());
+    state.web_content_memory_limit_bytes = Application::process_manager().web_content_memory_limit();
+    state.privacy_strips_tracking_parameters = options.privacy_strip_tracking_parameters;
     return state;
 }
 
@@ -1461,6 +1475,8 @@ void ConnectionFromUI::send_extension_state(View& view)
             .sidebar_icon = move(sidebar_icon),
             .sidebar_url = move(sidebar_url),
             .update_version = manager->available_update_version(ext->extension_id),
+            .version = ext->manifest.version(),
+            .has_popup = action.popup_url.has_value() && !action.popup_url->is_empty(),
         });
     }
     async_view_extension_state(tab_id, true, move(items), manager->sidebar_controller().window_state(window_id).width_px);
@@ -2040,6 +2056,18 @@ void ConnectionFromUI::view_set_pinned(u64 view_id, bool pinned)
         if (auto* manager = extension_manager_for_tab(view))
             manager->notify_tab_updated(view_id, WebView::Extensions::ExtensionManager::TabChange::Pinned);
     }
+}
+
+void ConnectionFromUI::set_nerd_stats_demand(WebView::NerdStatsDemand demand)
+{
+    WebView::BrowserNerdStats::the().set_demand(demand & (WebView::NerdStatsDemand::TabStats | WebView::NerdStatsDemand::BrowserSummary));
+}
+
+void ConnectionFromUI::view_set_nerd_stats_demand(u64 view_id, WebView::NerdStatsDemand demand, u64 generation)
+{
+    // NB: A UI only asks for a view of one of its tabs, whose collections are the view's own.
+    if (auto* view = find_view(view_id); view && view->is_tab())
+        view->set_nerd_stats_demand(demand & (WebView::NerdStatsDemand::Navigation | WebView::NerdStatsDemand::Renderer | WebView::NerdStatsDemand::Compositor), generation);
 }
 
 void ConnectionFromUI::view_set_current_tab_of_window(u64 view_id, bool current_tab_of_window)

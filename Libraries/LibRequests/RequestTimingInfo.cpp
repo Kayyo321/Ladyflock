@@ -8,6 +8,50 @@
 #include <LibIPC/Encoder.h>
 #include <LibRequests/RequestTimingInfo.h>
 
+namespace Requests {
+
+// NB: The offsets come from libcurl, which reports a phase it skipped as 0 rather than as the offset before it (see
+//     RequestServer::Request::acquire_timing_info()). So an offset of 0 is "not measured", and a phase is the span
+//     between two measured offsets that are in order.
+RequestTimingPhases derive_request_timing_phases(RequestTimingInfo const& timing)
+{
+    auto span = [](i64 start, i64 end) -> Optional<i64> {
+        if (end <= 0 || start < 0 || end < start)
+            return {};
+        return end - start;
+    };
+
+    RequestTimingPhases phases;
+
+    // A response nothing measured, as one read from the disk cache, has no phases.
+    if (timing.request_start_microseconds <= 0 && timing.response_start_microseconds <= 0 && timing.response_end_microseconds <= 0)
+        return phases;
+
+    // A reused connection looked nothing up and made no connection, so it reports neither offset.
+    if (timing.domain_lookup_end_microseconds > 0)
+        phases.dns_microseconds = span(timing.domain_lookup_start_microseconds, timing.domain_lookup_end_microseconds);
+
+    // The connection's end includes the TLS handshake, so the TCP handshake of a TLS connection ends where it starts.
+    bool used_tls = timing.secure_connect_start_microseconds > 0;
+    auto tcp_end = used_tls ? timing.secure_connect_start_microseconds : timing.connect_end_microseconds;
+    auto tcp_start = timing.connect_start_microseconds > 0 ? timing.connect_start_microseconds : timing.domain_lookup_start_microseconds;
+    if (tcp_end > 0)
+        phases.tcp_microseconds = span(tcp_start, tcp_end);
+
+    if (used_tls)
+        phases.tls_microseconds = span(timing.secure_connect_start_microseconds, timing.connect_end_microseconds);
+
+    if (timing.request_start_microseconds > 0)
+        phases.waiting_microseconds = span(timing.request_start_microseconds, timing.response_start_microseconds);
+
+    if (timing.response_start_microseconds > 0)
+        phases.receiving_microseconds = span(timing.response_start_microseconds, timing.response_end_microseconds);
+
+    return phases;
+}
+
+}
+
 namespace IPC {
 
 template<>

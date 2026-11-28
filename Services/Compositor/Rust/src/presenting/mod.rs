@@ -17,6 +17,7 @@ mod window_server;
 
 use crate::backing_stores::{AllocationOutcome, BackingStores, Publication, StorePublication, StoreResizeOutcome};
 use crate::frame_inputs::FrameInputs;
+use crate::frame_stats::FrameStatsCollection;
 use crate::host::{ContextTimer, Host, PendingFrame};
 use crate::raster_host::{FfiSublayer, PaintingResources, RasterHost, SurfaceBlend, SurfaceSampling};
 use crate::remote_layers::{ShowingLayer, WindowServerObject};
@@ -254,6 +255,11 @@ pub struct ContextPresenting {
     pub presents_to_client: bool,
     pub display_id: Option<u64>,
     pub display_refresh_rate: f64,
+    /// Whether the UI reported the display the context is shown on, so that its refresh rate is known rather than
+    /// assumed.
+    pub display_refresh_rate_is_reported: bool,
+    /// The frame statistics Nerd Mode asked for, which nothing collects while it does not.
+    pub frame_stats: Option<FrameStatsCollection>,
     /// Whether the presentation shows this context's frames from CPU memory for now, as when the UI paints it itself.
     pub presents_from_cpu_memory: bool,
     pub scales_frames_to_fit: bool,
@@ -303,6 +309,8 @@ impl ContextPresenting {
             presents_to_client,
             display_id: None,
             display_refresh_rate: 60.0,
+            display_refresh_rate_is_reported: false,
+            frame_stats: None,
             presents_from_cpu_memory: false,
             scales_frames_to_fit: false,
             shown_in_remote_layer: false,

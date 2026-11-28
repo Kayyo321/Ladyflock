@@ -193,21 +193,80 @@ TEST_CASE(autocomplete)
         Core::EventLoop::current().spin_until([&]() { return saw_adaptive_result; });
     }
 
+    // A private window never sees the regular history, even when it is handed the default identity's scope.
     auto private_read_completed = false;
     {
-        WebView::Autocomplete private_autocomplete { *app, WebView::IsPrivate::Yes };
+        WebView::Autocomplete private_autocomplete { *app, WebView::IsPrivate::Yes, WebView::AutocompleteHistoryScope::default_identity() };
+        VERIFY(!private_autocomplete.history_scope().has_history());
         private_autocomplete.on_autocomplete_query_complete = [&](auto, auto const& suggestions, WebView::AutocompleteResultKind kind) {
             if (kind != WebView::AutocompleteResultKind::Final)
                 return;
-            VERIFY(suggestions.contains([](auto const& suggestion) {
-                return suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive
-                    && suggestion.text == "https://example.com/manual/"sv;
+            VERIFY(!suggestions.contains([](auto const& suggestion) {
+                return suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive;
             }));
             private_autocomplete.cancel_pending_query();
             private_read_completed = true;
         };
         private_autocomplete.query_autocomplete_engine(3, "docs"_string);
         Core::EventLoop::current().spin_until([&]() { return private_read_completed; });
+    }
+
+    // A named identity reads only its own history: not the default identity's, and the default never reads its choices.
+    auto named_identity_scope = WebView::AutocompleteHistoryScope::for_identity("work"sv, WebView::IsPrivate::No, true);
+    VERIFY(named_identity_scope.has_history());
+    VERIFY(!WebView::AutocompleteHistoryScope::for_identity("work"sv, WebView::IsPrivate::No, false).has_history());
+    VERIFY(!WebView::AutocompleteHistoryScope::for_identity({}, WebView::IsPrivate::No, true).has_history());
+    VERIFY(!WebView::AutocompleteHistoryScope::for_identity("work"sv, WebView::IsPrivate::Yes, true).has_history());
+    auto named_read_completed = false;
+    {
+        WebView::Autocomplete named_autocomplete { *app, WebView::IsPrivate::No, named_identity_scope };
+        named_autocomplete.on_autocomplete_query_complete = [&](auto, auto const& suggestions, WebView::AutocompleteResultKind kind) {
+            if (kind != WebView::AutocompleteResultKind::Final)
+                return;
+            VERIFY(!suggestions.contains([](auto const& suggestion) {
+                return suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive;
+            }));
+            named_autocomplete.cancel_pending_query();
+            named_read_completed = true;
+        };
+        named_autocomplete.query_autocomplete_engine(5, "docs"_string);
+        Core::EventLoop::current().spin_until([&]() { return named_read_completed; });
+
+        named_autocomplete.record_engagement({
+            .input = "workalias"_string,
+            .destination_kind = WebView::OmniboxDestinationKind::URL,
+            .destination = "https://work.example/"_string,
+            .was_explicit = true,
+        });
+        auto named_own_read_completed = false;
+        named_autocomplete.on_autocomplete_query_complete = [&](auto, auto const& suggestions, WebView::AutocompleteResultKind kind) {
+            if (kind != WebView::AutocompleteResultKind::Final)
+                return;
+            VERIFY(suggestions.contains([](auto const& suggestion) {
+                return suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive
+                    && suggestion.text == "https://work.example/"sv;
+            }));
+            named_autocomplete.cancel_pending_query();
+            named_own_read_completed = true;
+        };
+        named_autocomplete.query_autocomplete_engine(6, "workalias"_string);
+        Core::EventLoop::current().spin_until([&]() { return named_own_read_completed; });
+    }
+
+    auto default_reads_named_completed = false;
+    {
+        WebView::Autocomplete autocomplete { *app, WebView::IsPrivate::No };
+        autocomplete.on_autocomplete_query_complete = [&](auto, auto const& suggestions, WebView::AutocompleteResultKind kind) {
+            if (kind != WebView::AutocompleteResultKind::Final)
+                return;
+            VERIFY(!suggestions.contains([](auto const& suggestion) {
+                return suggestion.source == WebView::AutocompleteSuggestionSource::Adaptive;
+            }));
+            autocomplete.cancel_pending_query();
+            default_reads_named_completed = true;
+        };
+        autocomplete.query_autocomplete_engine(7, "workalias"_string);
+        Core::EventLoop::current().spin_until([&]() { return default_reads_named_completed; });
     }
 
     {

@@ -145,6 +145,15 @@ void Document::update_layout(UpdateLayoutReason reason, ThrottledAnimationSampli
             update_style_and_layout_once(read, reason, animation_sampling_scope);
     };
 
+    // Nerd Mode times the update while it counts the document, when there is a layout to bring up to date.
+    Optional<MonotonicTime> nerd_mode_timing_started_at;
+    if (m_connected_node_counter.has_value() && !layout_is_up_to_date()) [[unlikely]]
+        nerd_mode_timing_started_at = MonotonicTime::now();
+    ScopeGuard record_nerd_mode_timing = [&] {
+        if (nerd_mode_timing_started_at.has_value())
+            m_rendering_phase_timings.last_layout_update = MonotonicTime::now() - *nerd_mode_timing_started_at;
+    };
+
     update_style_and_layout();
 
     // AD-HOC: A scroll-state() query against a container that has not been snapshotted yet reads no state. Like other

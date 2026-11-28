@@ -6,6 +6,7 @@
 
 #include <LibWebView/WebUI.h>
 #include <LibWebView/WebUI/ApplicationWebUI.h>
+#include <UI/Qt/Application.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/WebUIPage.h>
 
@@ -15,6 +16,34 @@ void WebUIPage::send_message(String name, JsonValue data) const
 {
     if (auto* hub = HubConnection::the_if_connected())
         hub->async_send_web_ui_message(m_web_ui_id, move(name), move(data));
+}
+
+void WebUIPage::nerd_mode_changed()
+{
+    send_message("nerdModeChanged"_string, JsonValue { nerd_mode_enabled() });
+}
+
+bool WebUIPage::nerd_mode_enabled()
+{
+    return Application::settings().nerd_mode();
+}
+
+void WebUIPage::include_nerd_mode(JsonObject& payload)
+{
+    payload.set("nerdMode"sv, nerd_mode_enabled());
+}
+
+WebUIPages::WebUIPages()
+    : WebView::SettingsObserver(Application::settings())
+{
+}
+
+WebUIPages::~WebUIPages() = default;
+
+void WebUIPages::nerd_mode_changed()
+{
+    for (auto& it : m_pages)
+        it.value->nerd_mode_changed();
 }
 
 bool WebUIPage::consume_user_activation() const

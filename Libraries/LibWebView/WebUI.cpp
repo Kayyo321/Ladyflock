@@ -7,6 +7,8 @@
 #include <AK/NeverDestroyed.h>
 #include <LibIPC/Transport.h>
 #include <LibIPC/TransportHandle.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI.h>
@@ -124,6 +126,23 @@ ErrorOr<RefPtr<WebUI>> WebUI::create(WebContentClient& client, Web::PageId page_
     return web_ui;
 }
 
+// Tells a page that opted in of Nerd Mode turning on or off.
+class WebUINerdModeObserver final : public SettingsObserver {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit WebUINerdModeObserver(WebUI& web_ui)
+        : SettingsObserver(Application::settings())
+        , m_web_ui(web_ui)
+    {
+    }
+
+private:
+    virtual void nerd_mode_changed() override { m_web_ui.nerd_mode_changed(); }
+
+    WebUI& m_web_ui;
+};
+
 WebUI::WebUI(WebContentClient& client, Web::PageId page_id, NonnullOwnPtr<IPC::Transport> transport, String host)
     : IPC::ConnectionToServer<WebUIClientEndpoint, WebUIServerEndpoint>(*this, move(transport))
     , m_client(client)
@@ -145,6 +164,25 @@ void WebUI::register_interface(StringView name, Interface interface)
 {
     auto result = m_interfaces.set(name, move(interface));
     VERIFY(result == HashSetResult::InsertedNewEntry);
+}
+
+bool WebUI::nerd_mode_enabled()
+{
+    return Application::settings().nerd_mode();
+}
+
+void WebUI::observe_nerd_mode()
+{
+    if (!m_nerd_mode_observer)
+        m_nerd_mode_observer = make<WebUINerdModeObserver>(*this);
+}
+
+void WebUI::nerd_mode_changed()
+{
+    if (!has_client())
+        return;
+
+    async_send_message("nerdModeChanged"sv, JsonValue { nerd_mode_enabled() });
 }
 
 void WebUI::received_message(String name, JsonValue data)
