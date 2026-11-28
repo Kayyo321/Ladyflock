@@ -1032,6 +1032,31 @@ sync_rust_crate_ffi_headers(
         Animations/RustFFI.h
 )
 add_dependencies(LibWeb libweb_rust-ffi-headers)
+# WebContent's inspector calls these entry points of the library's Rust code itself. A Windows DLL exports only what it
+# names, and EXPLICIT_SYMBOL_EXPORT can't mark Rust code, so the link names them.
+if (WIN32 AND BUILD_SHARED_LIBS)
+    foreach(symbol IN ITEMS
+        animations_animation_effect
+        animations_animation_play_state
+        animations_animation_playback_rate
+        animations_animation_unretain
+        animations_document_associated_animations
+        animations_effect_release
+        animations_effect_retain
+        animations_effect_target
+        animations_inspector_animation_name
+        animations_weak_animation_set_entry_count
+        animations_weak_animation_set_get
+        animations_weak_animation_set_prune
+        rust_namespace_context_release
+        rust_rule_identity
+        rust_rule_list_count
+        rust_rule_release
+        rust_rule_retain
+    )
+        target_link_options(LibWeb PRIVATE "LINKER:/EXPORT:${symbol}")
+    endforeach()
+endif()
 target_link_libraries(libweb_bindings_rust INTERFACE LibGfx LibGC LibUnicode)
 test_rust_crate(MANIFEST_PATH Bindings/Rust/Cargo.toml CRATE_NAME libweb_bindings_rust)
 test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME libweb_rust)
