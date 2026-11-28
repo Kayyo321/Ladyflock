@@ -33,6 +33,8 @@
 
 #ifndef AK_OS_WINDOWS
 #    include <netinet/in.h>
+#else
+#    include <ws2tcpip.h>
 #endif
 
 namespace RequestServer {

@@ -938,7 +938,7 @@ bool is_valid_namespace_prefix(Utf16View prefix)
 }
 
 // https://dom.spec.whatwg.org/#valid-attribute-local-name
-WEB_API bool is_valid_attribute_local_name(Utf16View local_name)
+bool is_valid_attribute_local_name(Utf16View local_name)
 {
     // A string is a valid attribute local name if its length is at least 1 and it does not contain ASCII whitespace, U+0000 NULL, U+002F (/), U+003D (=), or U+003E (>).
     constexpr Array<u32, 9> INVALID_ATTRIBUTE_LOCAL_NAME_CHARACTERS { '\t', '\n', '\f', '\r', ' ', '\0', '/', '=', '>' };

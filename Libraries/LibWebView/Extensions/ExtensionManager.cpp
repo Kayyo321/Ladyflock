@@ -851,7 +851,11 @@ static String iso8601_utc(UnixDateTime time)
 {
     time_t seconds = time.seconds_since_epoch();
     struct tm parts {};
+#if defined(AK_OS_WINDOWS)
+    gmtime_s(&parts, &seconds);
+#else
     gmtime_r(&seconds, &parts);
+#endif
     return MUST(String::formatted("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday,
         parts.tm_hour, parts.tm_min, parts.tm_sec, time.milliseconds_since_epoch() % 1000));
 }

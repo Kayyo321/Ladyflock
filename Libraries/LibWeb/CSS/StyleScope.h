@@ -133,7 +133,7 @@ public:
     };
     [[nodiscard]] Optional<DepartedAnimationKeyframes> take_published_animation_keyframes();
 
-    void for_each_stylesheet(CascadeOrigin, Function<void(CSS::StyleSheetState&)> const&) const;
+    WEB_API void for_each_stylesheet(CascadeOrigin, Function<void(CSS::StyleSheetState&)> const&) const;
     // Has the process keep the rules of the default user agent sheet and index them on a thread of their own, before the
     // first document needing them does, once a task after this one runs.
     static void prepare_user_agent_rules(DOM::Document&);

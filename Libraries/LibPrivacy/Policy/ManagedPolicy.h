@@ -20,6 +20,8 @@ namespace Privacy {
 #if defined(AK_OS_WINDOWS)
 // Windows has no POSIX account IDs. It has no protected location for a policy either, so no owner is ever checked there.
 using uid_t = u32;
+#else
+using uid_t = ::uid_t;
 #endif
 
 // An administrator's policy, read once at startup from a file only the system administrator can write. Its network
