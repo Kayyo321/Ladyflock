@@ -133,3 +133,11 @@ git merge-base --is-ancestor "$candidate" origin/ladyflock
 ```
 
 Record the landing commit. Compare its tree with the tested candidate using `git diff --exit-code "$candidate" <landing-commit>` (substitute the PR’s actual merge SHA). If the tree differs, inspect and test the combined changes before reporting verification. After acceptance, retire the temporary branch. If a landed sync causes a regression, fix it or revert the reviewed PR merge on a recovery branch using its Ladyflock first parent (`git revert -m 1 <landing-commit>`). Reverting preserves upstream ancestry. A later import must explicitly restore the reverted changes that are needed and repeat the comparison.
+
+## Ship a release after a sync
+
+A source sync does not reach installed browsers until a Ladyflock release does. Releases come only from the [Ladyflock release workflow](.github/workflows/ladyflock-release.yml), and updates only from Ladyflock's own GitHub Releases and its feed at `https://kayyo321.github.io/Ladyflock/releases.json`. Never from Ladybird's servers.
+
+1. Check that the sync kept Ladyflock's update sources: `Meta/CMake/cmake_options.cmake` (`LADYFLOCK_UPDATE_FEED_URL`, `LADYFLOCK_RELEASE_NOTES_BASE_URL`, `LADYFLOCK_RELEASE_TAG_PREFIX`), the AppImage update information in the release workflow, and `Meta/CMake/packaging.cmake`. An upstream change to `Libraries/LibWebView/UpdateCheck.cpp` needs `TestUpdateCheck` to pass, including its Ladyflock cases.
+2. Run **Ladyflock Release** from the Actions tab with the new version, such as `0.2.0`. It builds every installer, runs the release gate (`Meta/ladyflock-release/check-update-sources.py`, which fails on any Ladybird update source), and makes a draft release with `SHA256SUMS`.
+3. Install the draft's packages on each platform, check `about:version` and that the update check finds nothing newer, then publish the draft. Publishing tags the release and adds it to `releases.json` on the `gh-pages` branch, which is when installed browsers see it.

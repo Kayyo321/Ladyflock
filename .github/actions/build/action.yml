@@ -27,6 +27,10 @@ inputs:
     description: 'Whether to restore and save caches of downloaded files and build artifacts'
     required: false
     default: 'true'
+  extra_cmake_options:
+    description: 'More options to configure CMake with, separated by spaces, such as those of a Ladyflock release'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -138,15 +142,20 @@ runs:
           -DPython3_EXECUTABLE=${{ env.pythonLocation }}/bin/python \
           -DCMAKE_C_COMPILER=${{ steps.build-parameters.outputs.host_cc }} \
           -DCMAKE_CXX_COMPILER=${{ steps.build-parameters.outputs.host_cxx }} \
-          "-DLADYBIRD_VERSION=${RELEASE_VERSION}"
+          "-DLADYBIRD_VERSION=${RELEASE_VERSION}" \
+          ${{ inputs.extra_cmake_options }}
 
     - name: Create Build Environment (Windows)
       if: ${{ inputs.os == 'Windows' }}
       working-directory: ${{ github.workspace }}
       shell: pwsh
       run: |
+        # Pass each extra option as one argument, since PowerShell can split an unquoted option at its dots.
+        $extra_options = @("${{ inputs.extra_cmake_options }}" -split '\s+' | Where-Object { $_ })
         cmake --preset ${{ inputs.build_preset }} -B Build `
-          -DLADYBIRD_BASELINE_CPU_TARGET=ON
+          -DLADYBIRD_BASELINE_CPU_TARGET=ON `
+          "-DLADYFLOCK_VERSION=${{ inputs.version }}" `
+          @extra_options
 
     - name: Create Build Environment (Fuzzers)
       if: ${{ inputs.build_preset == 'Fuzzers' }}

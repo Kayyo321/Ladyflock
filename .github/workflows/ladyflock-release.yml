@@ -1,0 +1,547 @@
+name: Ladyflock Release
+
+run-name: >-
+  ${{ github.event_name == 'release' && format('Publish the update feed for {0}', github.event.release.tag_name)
+      || github.event_name == 'pull_request' && format('Test the release build of PR #{0}', github.event.pull_request.number)
+      || format('Build Ladyflock {0} as a draft release', inputs.version) }}
+
+# A release is made by running this workflow from the Actions tab. It builds every installer from one source archive,
+# checks that none of them takes updates from Ladybird, and leaves them in a draft release with their checksums. Nothing
+# is public until the draft is published by hand. Publishing it creates the tag and adds the release to the update feed
+# that installed browsers read, on the gh-pages branch.
+#
+# A pull request that changes the release build builds the same installers without making a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, such as 0.1.0'
+        required: true
+        default: '0.1.0'
+        type: string
+  pull_request:
+    branches: [ladyflock]
+    paths:
+      - '.github/workflows/ladyflock-release.yml'
+      - '.github/actions/**'
+      - 'Meta/ladyflock-release/**'
+      - 'Meta/package-appimage.sh'
+      - 'Meta/CMake/packaging.cmake'
+      - 'Meta/CMake/cpack_*.cmake'
+      - 'Meta/CMake/cmake_options.cmake'
+      - 'UI/cmake/InstallRules.cmake'
+      - 'Libraries/LibWebView/UpdateCheck.*'
+      - 'Libraries/LibWebView/UpdateConfiguration.h.in'
+  release:
+    types: [published]
+
+concurrency:
+  group: ladyflock-release-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  FEED_URL: 'https://kayyo321.github.io/Ladyflock/releases.json'
+  # A pull request builds the installers of the next release, which it doesn't publish.
+  RELEASE_VERSION: ${{ inputs.version || '0.1.0' }}
+
+jobs:
+  Source:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
+    name: Source
+    runs-on: ubuntu-24.04
+
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.package.outputs.commit }}
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    steps:
+      - name: Check the version
+        id: version
+        run: |
+          if ! [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version must be three numbers, such as 0.1.0, not '$RELEASE_VERSION'"
+            exit 1
+          fi
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7.0.1
+
+      - name: Check that the release doesn't exist yet
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${RELEASE_VERSION}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::A release v${RELEASE_VERSION} exists already. Delete its draft or choose another version."
+            exit 1
+          fi
+
+      - name: Package
+        id: package
+        run: |
+          name="ladyflock-${RELEASE_VERSION}"
+          git archive --add-virtual-file="${name}/REVISION:$(git rev-parse HEAD)" --prefix="${name}/" \
+            --output="${name}-source.tar" HEAD
+          xz -9 -T0 "${name}-source.tar"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Attest
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/attest@v4
+        with:
+          subject-path: '*-source.tar.xz'
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: source
+          path: '*-source.tar.xz'
+          if-no-files-found: error
+          retention-days: 7
+
+  Build:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
+    name: ${{ matrix.system }}, ${{ matrix.arch }}
+    needs: Source
+    runs-on: ${{ matrix.runner }}
+    container: ${{ fromJSON(matrix.container) }}
+    timeout-minutes: 360
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: 'macOS'
+            os_name: 'macOS'
+            arch: 'arm64'
+            runner: 'macos-26'
+            container: 'null'
+            preset: 'Distribution'
+            toolchain: 'Clang'
+            jobs: 3
+
+          # The Debian packages and the AppImage are built on Ubuntu 24.04, the oldest system that Ladyflock supports,
+          # so that they run on systems with the same glibc or newer. The host's unused tool directories are mounted
+          # into the container to be emptied, since the build needs more disk than the runner has free.
+          - system: 'Ubuntu 24.04'
+            os_name: 'Linux'
+            arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            container: &noble_container >-
+              {"image":"docker.io/library/ubuntu:24.04","options":"--ulimit core=1
+              -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android
+              -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup
+              -v /usr/local/share/boost:/host-unused/boost -v /usr/share/swift:/host-unused/swift"}
+            preset: 'Distribution'
+            toolchain: 'Clang'
+            packages: 'DEB'
+            appimage: true
+            jobs: 4
+
+          - system: 'Ubuntu 24.04'
+            os_name: 'Linux'
+            arch: 'arm64'
+            runner: 'ubuntu-24.04-arm'
+            container: *noble_container
+            preset: 'Distribution'
+            toolchain: 'Clang'
+            packages: 'DEB'
+            appimage: true
+            jobs: 4
+
+          - system: 'Fedora 44'
+            os_name: 'Linux'
+            arch: 'x86_64'
+            runner: 'ubuntu-24.04'
+            container: >-
+              {"image":"docker.io/library/fedora:44","options":"--ulimit core=1
+              -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android
+              -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup
+              -v /usr/local/share/boost:/host-unused/boost -v /usr/share/swift:/host-unused/swift"}
+            preset: 'Distribution'
+            toolchain: 'Clang'
+            packages: 'RPM'
+            jobs: 4
+
+          # Windows has no Distribution preset, so its installer carries the Release build and the DLLs it loads.
+          - system: 'Windows'
+            os_name: 'Windows'
+            arch: 'x86_64'
+            runner: 'windows-2025'
+            container: 'null'
+            preset: 'Release'
+            toolchain: 'ClangCL'
+            windows: true
+            jobs: 4
+
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: ${{ matrix.jobs }}
+      # Updates come from Ladyflock's own feed and releases. Sparkle stays off until Ladyflock has its own signing key,
+      # so the macOS update notice links to the release page. Link-time optimization would take more memory and time
+      # than the hosted runners have.
+      RELEASE_CMAKE_OPTIONS: >-
+        -DLADYBIRD_ENABLE_UPDATE_CHECK=ON
+        -DLADYFLOCK_UPDATE_FEED_URL=https://kayyo321.github.io/Ladyflock/releases.json
+        -DLADYBIRD_ENABLE_SPARKLE=OFF
+        -DLADYBIRD_ENABLE_LTO=OFF
+        -DLAGOM_LINK_POOL_SIZE=1
+      LADYFLOCK_APPIMAGE_UPDATE_INFORMATION: >-
+        gh-releases-zsync|Kayyo321|Ladyflock|latest|ladyflock-*-Linux-${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}.AppImage.zsync
+
+    steps:
+      - name: Free disk space
+        if: ${{ matrix.os_name == 'Linux' }}
+        run: |
+          df -h /
+          for directory in /host-unused/*; do
+            find "$directory" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || true
+          done
+          df -h /
+
+      - name: Download the source
+        uses: actions/download-artifact@v8
+        with:
+          name: source
+
+      - name: Install xz to unpack the source
+        if: ${{ startsWith(matrix.system, 'Ubuntu') }}
+        run: |
+          apt-get update -o APT::Update::Error-Mode=any
+          apt-get install -y --no-install-recommends xz-utils
+
+      - name: Install xz to unpack the source (Fedora)
+        if: ${{ startsWith(matrix.system, 'Fedora') }}
+        run: dnf install -y xz tar
+
+      - name: Unpack the source
+        shell: bash
+        run: |
+          tar -xf ./*-source.tar.xz --strip-components=1
+          rm ./*-source.tar.xz
+
+      - name: Install the build dependencies
+        if: ${{ matrix.os_name == 'Linux' }}
+        run: ./Meta/Docker/ci/install-build-dependencies.sh
+
+      - name: Install Inno Setup
+        if: ${{ matrix.windows }}
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue)) {
+            $installed = "${env:ProgramFiles(x86)}\Inno Setup 6"
+            if (-not (Test-Path "$installed\ISCC.exe")) {
+              choco install -y innosetup --no-progress
+            }
+            Add-Content -Path $env:GITHUB_PATH -Value $installed
+          }
+
+      - name: Restore the vcpkg packages of this pull request
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: Build/caches/vcpkg-binary-cache
+          key: ladyflock-release-vcpkg | ${{ matrix.system }} | ${{ matrix.arch }} | ${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Meta/CMake/vcpkg/**') }}
+
+      - name: Build
+        uses: ./.github/actions/build
+        with:
+          os: ${{ matrix.os_name }}
+          arch: ${{ matrix.arch }}
+          toolchain: ${{ matrix.toolchain }}
+          build_preset: ${{ matrix.preset }}
+          version: ${{ needs.Source.outputs.version }}
+          use_caches: false
+          extra_cmake_options: ${{ env.RELEASE_CMAKE_OPTIONS }}
+
+      # The packages built by vcpkg are kept for the next run of the same pull request, so that fixing a late step
+      # doesn't build Qt again. Release builds never use them.
+      - name: Save the vcpkg packages of this pull request
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && hashFiles('Build/caches/vcpkg-binary-cache/**') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: Build/caches/vcpkg-binary-cache
+          key: ladyflock-release-vcpkg | ${{ matrix.system }} | ${{ matrix.arch }} | ${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'Meta/CMake/vcpkg/**') }}
+
+      # The release gate. It fails if the build would ask Ladybird's servers for updates or trust Ladybird's updates.
+      - name: Check the update sources
+        shell: bash
+        run: python3 Meta/ladyflock-release/check-update-sources.py Install
+
+      - name: Package the archive and the disk image
+        if: ${{ matrix.os_name == 'macOS' }}
+        working-directory: Build
+        run: |
+          cpack -G TXZ -B packages -D CPACK_COMPONENTS_ALL="ladybird_Runtime;ladybird_Symbols" \
+            -D CPACK_ARCHIVE_COMPRESSION_LEVEL=9 -D CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY=ON
+          ../Meta/ladyflock-release/make-dmg.sh ../Install/bundle/Ladyflock.app "$RELEASE_VERSION" "${{ matrix.arch }}" packages
+
+      - name: Package for ${{ matrix.system }}
+        if: ${{ matrix.packages }}
+        working-directory: Build
+        run: |
+          cpack -G "${{ matrix.packages }}" -B packages \
+            -D CPACK_COMPONENTS_ALL="ladybird_Runtime;ladybird_SystemIntegration;ladybird_SystemSymbols"
+
+      - name: Package the AppImage
+        if: ${{ matrix.appimage }}
+        run: ./Meta/package-appimage.sh Build "$RELEASE_VERSION" "${{ matrix.arch }}" Build/packages
+
+      - name: Package the installer
+        if: ${{ matrix.windows }}
+        working-directory: Build
+        shell: bash
+        run: |
+          cpack -G INNOSETUP -B packages -D CPACK_COMPONENTS_ALL=ladybird_Runtime
+          mv "packages/ladyflock-${RELEASE_VERSION}-Windows-${{ matrix.arch }}.exe" \
+            "packages/ladyflock-${RELEASE_VERSION}-Windows-${{ matrix.arch }}-setup.exe"
+
+      # The LGPL libraries in the packages are published with their source code.
+      - name: Package the source code of the LGPL libraries
+        if: ${{ !matrix.windows }}
+        working-directory: Build
+        shell: bash
+        env:
+          SYSTEM: ${{ matrix.system }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cmake --build . --target third_party_sources
+          mv third-party-sources.tar "packages/ladyflock-${RELEASE_VERSION}-${SYSTEM// /-}-${ARCH}-third-party-sources.tar"
+
+      # Run the gate again on what users install: the unpacked Linux packages and the AppImage's own files.
+      - name: Check the update sources of the packages
+        if: ${{ matrix.os_name == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          unpacked=$(mktemp -d)
+          for package in Build/packages/*.deb; do
+            [[ -e "$package" ]] || continue
+            [[ "$package" == *-dbgsym_* ]] && continue
+            dpkg-deb -x "$package" "$unpacked/$(basename "$package")"
+          done
+          for package in Build/packages/*.rpm; do
+            [[ -e "$package" ]] || continue
+            command -v cpio > /dev/null || dnf install -y cpio
+            [[ "$package" == *-debuginfo-* ]] && continue
+            mkdir -p "$unpacked/$(basename "$package")"
+            (cd "$unpacked/$(basename "$package")" && rpm2cpio "$OLDPWD/$package" | cpio -idm --quiet)
+          done
+          for appimage in Build/packages/*.AppImage; do
+            [[ -e "$appimage" ]] || continue
+            chmod +x "$appimage"
+            (cd "$unpacked" && "$OLDPWD/$appimage" --appimage-extract > /dev/null)
+          done
+          python3 Meta/ladyflock-release/check-update-sources.py "$unpacked"
+          find "$unpacked" -name package-format -print -exec cat {} \;
+
+      - name: List the packages
+        shell: bash
+        run: ls -l Build/packages/
+
+      - name: Attest
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            Build/packages/*.tar.xz
+            Build/packages/*.dmg
+            Build/packages/*.deb
+            Build/packages/*.rpm
+            Build/packages/*.AppImage
+            Build/packages/*-setup.exe
+            Build/packages/*-third-party-sources.tar
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.os_name }}-${{ matrix.system == 'Fedora 44' && 'fedora-' || '' }}${{ matrix.arch }}
+          path: |
+            Build/packages/*.tar.xz
+            Build/packages/*.dmg
+            Build/packages/*.deb
+            Build/packages/*.rpm
+            Build/packages/*.AppImage
+            Build/packages/*.AppImage.zsync
+            Build/packages/*-setup.exe
+            Build/packages/*-third-party-sources.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  # The update check is tested on its own, since a Distribution build only builds the tests that run the browser.
+  Test:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
+    name: Update check tests
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/fedora:44
+      options: >-
+        --ulimit core=1 -v /usr/share/dotnet:/host-unused/dotnet -v /usr/local/lib/android:/host-unused/android
+        -v /opt/ghc:/host-unused/ghc -v /usr/local/.ghcup:/host-unused/ghcup
+    timeout-minutes: 360
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+
+    steps:
+      - name: Free disk space
+        run: |
+          for directory in /host-unused/*; do
+            find "$directory" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || true
+          done
+          df -h /
+
+      - name: Install git
+        run: dnf install -y git
+
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install the build dependencies
+        run: ./Meta/Docker/ci/install-build-dependencies.sh
+
+      - name: Set up the environment
+        uses: ./.github/actions/setup
+        with:
+          os: Linux
+          arch: x86_64
+          toolchain: Clang
+          build_preset: Release
+          use_caches: false
+
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake --preset Release -B Build -DLADYBIRD_ENABLE_UPDATE_CHECK=ON -DLAGOM_LINK_POOL_SIZE=1 \
+            -DPython3_EXECUTABLE="${pythonLocation}/bin/python" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Build TestLibWebView
+        run: cmake --build Build --target TestLibWebView
+
+      - name: Test the update check
+        working-directory: Build
+        run: ctest --output-on-failure --no-tests=error -R '^TestLibWebView$' --timeout 1800
+
+  Release:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name == 'workflow_dispatch'
+    name: Draft release
+    needs: [Source, Build, Test]
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Write the checksums
+        working-directory: assets
+        run: |
+          ls -l
+          sha256sum -- * | sort -k 2 > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.Source.outputs.version }}
+          COMMIT: ${{ needs.Source.outputs.commit }}
+        run: |
+          sed -e "s/@VERSION@/${VERSION}/g" -e "s/@COMMIT@/${COMMIT}/g" Meta/ladyflock-release/release-notes.md > notes.md
+          # A draft has no tag until it is published, so nothing about it is public yet.
+          gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
+            --title "Ladyflock ${VERSION}" --notes-file notes.md assets/*
+          gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json url,assets \
+            --jq '"Draft: " + .url, (.assets[] | "  " + .name)'
+
+  Feed:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name == 'release' && !github.event.release.draft
+    name: Update feed
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: ladyflock-update-feed
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: source
+
+      - name: Check the release
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::$TAG is not the tag of a Ladyflock release, such as v0.1.0"
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Get the assets and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" --jq '.assets' > assets.json
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+
+      - name: Check out the feed
+        run: |
+          git init -q feed
+          cd feed
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+          if git fetch -q --depth=1 origin gh-pages; then
+            git checkout -q -b gh-pages FETCH_HEAD
+          else
+            git checkout -q --orphan gh-pages
+          fi
+
+      - name: Add the release to the feed
+        env:
+          PUBLISHED: ${{ github.event.release.published_at }}
+        run: |
+          python3 -I source/Meta/ladyflock-release/update-feed.py --version "${{ steps.release.outputs.version }}" \
+            --published "$PUBLISHED" --assets assets.json --checksums SHA256SUMS \
+            --notes-url "${{ github.event.release.html_url }}" --feed feed/releases.json
+          touch feed/.nojekyll
+
+      - name: Publish the feed
+        working-directory: feed
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add releases.json .nojekyll
+          if git diff --cached --quiet; then
+            echo "The feed already lists this release."
+            exit 0
+          fi
+          git commit -q -m "Add Ladyflock ${{ steps.release.outputs.version }} to the update feed"
+          git push -q origin gh-pages
+          echo "Published ${FEED_URL}"
