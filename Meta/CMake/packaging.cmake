@@ -11,6 +11,13 @@ if (APPLE)
     else()
         set(CPACK_SYSTEM_NAME "macOS-${CMAKE_SYSTEM_PROCESSOR}")
     endif()
+elseif (WIN32)
+    # Windows reports its processors as AMD64 and ARM64, which the other systems call x86_64 and arm64.
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" windows_processor)
+    if (windows_processor STREQUAL "amd64")
+        set(windows_processor "x86_64")
+    endif()
+    set(CPACK_SYSTEM_NAME "Windows-${windows_processor}")
 else()
     set(CPACK_SYSTEM_NAME "${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 endif()
@@ -62,6 +69,10 @@ set(CPACK_RPM_DEBUGSYMBOLS_PACKAGE_REQUIRES "ladyflock = %{version}-%{release}")
 set(CPACK_RPM_DEBUGSYMBOLS_PACKAGE_AUTOREQPROV OFF)
 set(CPACK_RPM_DEBUGSYMBOLS_PACKAGE_SUMMARY "Debug symbols for Ladyflock")
 set(CPACK_RPM_DEBUGSYMBOLS_PACKAGE_DESCRIPTION "Debug symbols for Ladyflock, which debuggers find by build ID.")
+
+# The Windows installer is made by Inno Setup. It installs for the current user alone, like the user installers of other
+# browsers, so it needs no administrator rights, and running a newer one over an older one updates it in place.
+set(CPACK_LADYFLOCK_WINDOWS_ICON "${LADYBIRD_SOURCE_DIR}/UI/Icons/windows/ladyflock.ico")
 
 # The binaries are stripped and their debug symbols laid out by CPack already, so keep rpmbuild from doing it again.
 # rpmbuild compresses on a single thread by default, which takes many minutes for packages of our size.

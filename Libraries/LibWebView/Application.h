@@ -129,7 +129,7 @@ public:
     // Where the administrator's managed privacy policy is read from, and the account that must own it and its directory.
     // Only the in-process test applications point these elsewhere: no option or environment variable can.
     virtual Optional<ByteString> managed_privacy_policy_path() const { return Privacy::default_managed_policy_path(); }
-    virtual uid_t managed_privacy_policy_owner() const { return 0; }
+    virtual Privacy::uid_t managed_privacy_policy_owner() const { return 0; }
 
     virtual Optional<String> system_font_family() const { return {}; }
     virtual Optional<String> ui_font_family() const { return {}; }

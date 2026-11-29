@@ -161,6 +161,8 @@ Optional<InstallMethod> parse_package_format(StringView contents)
         return InstallMethod::RPM;
     if (format == "AppImage"sv)
         return InstallMethod::AppImage;
+    if (format == "INNOSETUP"sv)
+        return InstallMethod::WindowsSetup;
     return {};
 }
 
@@ -247,7 +249,7 @@ SystemDescription describe_current_system()
 #elif ARCH(AARCH64)
     system.architecture = Architecture::AArch64;
 #endif
-    if (system.install_method != InstallMethod::MacOSApp && system.install_method != InstallMethod::Flatpak)
+    if (first_is_one_of(system.install_method, InstallMethod::DEB, InstallMethod::RPM, InstallMethod::AppImage, InstallMethod::Source))
         system.os_release = current_os_release();
     system.macos_version = current_macos_version();
     return system;
@@ -263,6 +265,7 @@ static Optional<StringView> architecture_name(InstallMethod install_method, Arch
 
     switch (install_method) {
     case InstallMethod::MacOSApp:
+    case InstallMethod::WindowsSetup:
         return architecture == Architecture::AArch64 ? "arm64"sv : "x86_64"sv;
     case InstallMethod::DEB:
         return architecture == Architecture::AArch64 ? "arm64"sv : "amd64"sv;
@@ -313,11 +316,46 @@ static bool runs_on_macos_version(JsonObject const& download, Optional<String> c
     return compare_versions(*current_version, *minimum_version) >= 0;
 }
 
+// Ladyflock has no package repositories yet, so a release can offer a DEB or RPM package as a download instead, which the
+// user installs over the older version.
+static bool release_has_package_download(JsonObject const& release, StringView architecture, StringView extension)
+{
+    auto downloads = release.get_array("downloads"sv);
+    return downloads.has_value() && any_of(downloads->values(), [&](JsonValue const& value) {
+        if (!value.is_object())
+            return false;
+        auto const& download = value.as_object();
+        auto name = download.get_string("name"sv);
+        return download.get_string("platform"sv) == "Linux"sv && download.get_string("architecture"sv) == architecture
+            && name.has_value() && name->bytes_as_string_view().ends_with(extension);
+    });
+}
+
+static bool repository_delivers_release(JsonObject const& release, SystemDescription const& system)
+{
+    auto architecture = architecture_name(system.install_method, system.architecture);
+    auto repositories = release.get_object("repositories"sv);
+    if (!architecture.has_value() || !repositories.has_value())
+        return false;
+
+    switch (system.install_method) {
+    case InstallMethod::DEB:
+        return repository_installs_on(repositories->get_object("apt"sv), system, *architecture);
+    case InstallMethod::RPM:
+        return repository_installs_on(repositories->get_object("rpm"sv), system, *architecture);
+    case InstallMethod::Flatpak: {
+        auto flatpak = repositories->get_object("flatpak"sv);
+        return flatpak.has_value() && contains_string(flatpak->get_array("architectures"sv), *architecture);
+    }
+    default:
+        return false;
+    }
+}
+
 static bool release_installs_on(JsonObject const& release, SystemDescription const& system)
 {
     auto architecture = architecture_name(system.install_method, system.architecture);
     auto downloads = release.get_array("downloads"sv);
-    auto repositories = release.get_object("repositories"sv);
 
     auto has_download = [&](auto matches) {
         return downloads.has_value() && any_of(downloads->values(), [&](JsonValue const& value) {
@@ -332,17 +370,13 @@ static bool release_installs_on(JsonObject const& release, SystemDescription con
                 && runs_on_macos_version(download, system.macos_version);
         });
     case InstallMethod::DEB:
-        return architecture.has_value() && repositories.has_value()
-            && repository_installs_on(repositories->get_object("apt"sv), system, *architecture);
+        return architecture.has_value()
+            && (repository_delivers_release(release, system) || release_has_package_download(release, *architecture, ".deb"sv));
     case InstallMethod::RPM:
-        return architecture.has_value() && repositories.has_value()
-            && repository_installs_on(repositories->get_object("rpm"sv), system, *architecture);
-    case InstallMethod::Flatpak: {
-        if (!architecture.has_value() || !repositories.has_value())
-            return false;
-        auto flatpak = repositories->get_object("flatpak"sv);
-        return flatpak.has_value() && contains_string(flatpak->get_array("architectures"sv), *architecture);
-    }
+        return architecture.has_value()
+            && (repository_delivers_release(release, system) || release_has_package_download(release, *architecture, ".rpm"sv));
+    case InstallMethod::Flatpak:
+        return repository_delivers_release(release, system);
     case InstallMethod::AppImage:
         return architecture.has_value() && has_download([&](JsonObject const& download) {
             auto name = download.get_string("name"sv);
@@ -351,8 +385,29 @@ static bool release_installs_on(JsonObject const& release, SystemDescription con
         });
     case InstallMethod::Source:
         return has_download([](JsonObject const& download) { return download.get_string("platform"sv) == "source"sv; });
+    case InstallMethod::WindowsSetup:
+        return architecture.has_value() && has_download([&](JsonObject const& download) {
+            auto name = download.get_string("name"sv);
+            return download.get_string("platform"sv) == "Windows"sv && download.get_string("architecture"sv) == *architecture
+                && name.has_value() && name->bytes_as_string_view().ends_with(".exe"sv);
+        });
     }
     VERIFY_NOT_REACHED();
+}
+
+ErrorOr<bool> system_updater_installs_release(StringView releases_json, SystemDescription const& system, StringView version)
+{
+    auto json = TRY(JsonValue::from_string(releases_json));
+    if (!json.is_object())
+        return Error::from_string_literal("releases.json is not a JSON object");
+    auto releases = json.as_object().get_array("releases"sv);
+    if (!releases.has_value())
+        return Error::from_string_literal("releases.json lists no releases");
+
+    return any_of(releases->values(), [&](JsonValue const& value) {
+        return value.is_object() && value.as_object().get_string("version"sv) == version
+            && repository_delivers_release(value.as_object(), system);
+    });
 }
 
 ErrorOr<Optional<String>> newest_release_for_system(StringView releases_json, SystemDescription const& system, Optional<UnixDateTime> published_before)
@@ -429,6 +484,8 @@ static StringView install_method_name(InstallMethod install_method)
         return "appimage"sv;
     case InstallMethod::Source:
         return "source"sv;
+    case InstallMethod::WindowsSetup:
+        return "setup"sv;
     }
     VERIFY_NOT_REACHED();
 }
@@ -501,7 +558,8 @@ static ByteString update_check_header(SystemDescription const& system, StringVie
 String release_page_url(StringView version)
 {
     static constexpr StringView base_url = LADYFLOCK_RELEASE_NOTES_BASE_URL ""sv;
-    return MUST(String::formatted("{}/{}", base_url.ends_with('/') ? base_url.substring_view(0, base_url.length() - 1) : base_url, version));
+    static constexpr StringView tag_prefix = LADYFLOCK_RELEASE_TAG_PREFIX ""sv;
+    return MUST(String::formatted("{}/{}{}", base_url.ends_with('/') ? base_url.substring_view(0, base_url.length() - 1) : base_url, tag_prefix, version));
 }
 
 static AK::Duration update_check_interval()
@@ -753,9 +811,9 @@ void UpdateChecker::finish(ErrorOr<StringView> payload)
     auto triggers = move(m_waiting_triggers);
 
     auto system = describe_current_system();
-    auto is_package = first_is_one_of(system.install_method, InstallMethod::DEB, InstallMethod::RPM, InstallMethod::Flatpak);
     Optional<String> newest;
     Optional<String> overdue;
+    auto installed_by_system_updater = false;
     auto succeeded = false;
     if (payload.is_error()) {
         warnln("Unable to check for updates: {}", payload.error());
@@ -763,7 +821,10 @@ void UpdateChecker::finish(ErrorOr<StringView> payload)
         warnln("Unable to check for updates: {}", release.error());
     } else {
         newest = release.release_value();
-        overdue = is_package ? MUST(newest_release_for_system(payload.value(), system, UnixDateTime::now() - package_update_grace_period)) : newest;
+        // A package that the user installs from a download rather than from a repository updates like an AppImage does.
+        if (newest.has_value())
+            installed_by_system_updater = MUST(system_updater_installs_release(payload.value(), system, *newest));
+        overdue = installed_by_system_updater ? MUST(newest_release_for_system(payload.value(), system, UnixDateTime::now() - package_update_grace_period)) : newest;
         succeeded = true;
     }
 
@@ -785,7 +846,7 @@ void UpdateChecker::finish(ErrorOr<StringView> payload)
         if (!succeeded)
             result.kind = UpdateCheckResult::Kind::Failed;
         else if (outdated_by.has_value() && (trigger == UpdateCheckTrigger::Debug || is_newer_version(*outdated_by, BROWSER_VERSION ""sv)))
-            result = { .kind = UpdateCheckResult::Kind::UpdateAvailable, .update = AvailableUpdate { *newest, system.install_method } };
+            result = { .kind = UpdateCheckResult::Kind::UpdateAvailable, .update = AvailableUpdate { *newest, system.install_method, installed_by_system_updater } };
         else
             result.kind = UpdateCheckResult::Kind::UpToDate;
         report(result, trigger);

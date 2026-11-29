@@ -386,10 +386,10 @@ void HubConnection::app_display_openssl_mismatch(String curl_openssl_version, St
     Application::the().display_openssl_mismatch(curl_openssl_version, linked_openssl_version);
 }
 
-void HubConnection::app_display_update_check_result([[maybe_unused]] WebView::UpdateCheckResult::Kind kind, [[maybe_unused]] Optional<String> version, [[maybe_unused]] WebView::InstallMethod install_method, [[maybe_unused]] WebView::UpdateCheckTrigger trigger)
+void HubConnection::app_display_update_check_result([[maybe_unused]] WebView::UpdateCheckResult::Kind kind, [[maybe_unused]] Optional<String> version, [[maybe_unused]] WebView::InstallMethod install_method, [[maybe_unused]] bool installed_by_system_updater, [[maybe_unused]] WebView::UpdateCheckTrigger trigger)
 {
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    Application::the().display_update_check_result(kind, version, install_method, trigger);
+    Application::the().display_update_check_result(kind, version, install_method, installed_by_system_updater, trigger);
 #endif
 }
 

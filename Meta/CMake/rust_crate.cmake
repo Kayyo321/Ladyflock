@@ -1,4 +1,8 @@
-set_property(GLOBAL PROPERTY JOB_POOLS "${JOB_POOLS};cargo=1")
+# Add the cargo pool to the job pools that are set already, such as the link pool of LAGOM_LINK_POOL_SIZE.
+get_property(ladybird_job_pools GLOBAL PROPERTY JOB_POOLS)
+if (NOT "cargo=1" IN_LIST ladybird_job_pools)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS cargo=1)
+endif()
 
 # Detect the Rust toolchain.
 find_program(RUST_CARGO cargo REQUIRED)

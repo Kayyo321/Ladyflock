@@ -29,6 +29,7 @@ enum class InstallMethod : u8 {
     Flatpak,
     AppImage,
     Source,
+    WindowsSetup,
 };
 
 enum class Architecture : u8 {
@@ -52,6 +53,8 @@ struct SystemDescription {
 struct AvailableUpdate {
     String version;
     InstallMethod install_method { InstallMethod::Source };
+    // Whether the system's software updater installs the update, rather than the user with a download from the release.
+    bool installed_by_system_updater { false };
 };
 
 enum class UpdateCheckTrigger : u8 {
@@ -82,6 +85,7 @@ WEBVIEW_API Optional<URL::URL> configured_releases_feed_url();
 WEBVIEW_API Optional<Vector<u64>> parse_version(StringView);
 WEBVIEW_API bool is_newer_version(StringView candidate, StringView current);
 WEBVIEW_API ErrorOr<Optional<String>> newest_release_for_system(StringView releases_json, SystemDescription const&, Optional<UnixDateTime> published_before = {});
+WEBVIEW_API ErrorOr<bool> system_updater_installs_release(StringView releases_json, SystemDescription const&, StringView version);
 WEBVIEW_API AK::Duration time_until_next_update_check(UnixDateTime last_check, UnixDateTime now, AK::Duration interval);
 WEBVIEW_API String release_page_url(StringView version);
 

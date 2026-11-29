@@ -1198,7 +1198,7 @@ inline bool Element::has_class(Utf16FlyString const& class_name, CaseSensitivity
 }
 
 bool is_valid_namespace_prefix(Utf16View);
-bool is_valid_attribute_local_name(Utf16View);
+WEB_API bool is_valid_attribute_local_name(Utf16View);
 bool is_valid_element_local_name(Utf16View const&);
 
 enum class ValidationContext {

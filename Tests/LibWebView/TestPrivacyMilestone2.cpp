@@ -464,10 +464,11 @@ fetch('/cached-resource').then(r => r.text()).then(t => { document.title = 'RES:
     EXPECT_EQ(personal_cache, "RES:CACHED:cached-value-2"sv);
 
     // PermissionManager isolation across identities
+    // NB: Notifications, since an allowed location stays denied on a system with no location service.
     auto app_origin = URL::Parser::basic_parse(ByteString::formatted("http://app.test:{}", server_port)).release_value().origin();
-    work_session->permission_manager->set_decision(Web::Permissions::PermissionName::Geolocation, app_origin, WebView::PermissionDecision::Allow);
-    EXPECT_EQ(work_session->permission_manager->effective_state(Web::Permissions::PermissionName::Geolocation, app_origin), Web::Permissions::EffectiveState::Granted);
-    EXPECT_NE(personal_session->permission_manager->effective_state(Web::Permissions::PermissionName::Geolocation, app_origin), Web::Permissions::EffectiveState::Granted);
+    work_session->permission_manager->set_decision(Web::Permissions::PermissionName::Notifications, app_origin, WebView::PermissionDecision::Allow);
+    EXPECT_EQ(work_session->permission_manager->effective_state(Web::Permissions::PermissionName::Notifications, app_origin), Web::Permissions::EffectiveState::Granted);
+    EXPECT_NE(personal_session->permission_manager->effective_state(Web::Permissions::PermissionName::Notifications, app_origin), Web::Permissions::EffectiveState::Granted);
 
     // HistoryStore isolation across identities sharing the same SQLite database
     auto history_db = TRY_OR_FAIL(Database::Database::create(environment.directory(), "History"sv));

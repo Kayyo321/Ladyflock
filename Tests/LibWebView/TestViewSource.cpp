@@ -89,8 +89,10 @@ TEST_CASE(view_source_of_source_page)
     VERIFY(app->active_web_view()->can_view_source());
 
     view->get_source();
+    // NB: The tab reports its new URL before its document has finished committing, so wait for the load to finish
+    //     before running script in it.
     Core::EventLoop::current().spin_until([&]() {
-        return app->opened_tab_count() == 1 && app->opened_tab(0).url() == URL::about_srcdoc();
+        return app->opened_tab_count() == 1 && app->opened_tab(0).url() == URL::about_srcdoc() && app->opened_tab_loads() >= 1;
     });
 
     auto& source_tab = app->opened_tab(0);

@@ -15,6 +15,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibGamepad/SDLGamepadSource.h>
 #include <LibWebView/GamepadManager.h>
+#include <errno.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -62,7 +63,16 @@ HeadlessTestEnvironment::HeadlessTestEnvironment(StringView name, unsigned timeo
 HeadlessTestEnvironment::~HeadlessTestEnvironment()
 {
     Core::ThreadEventQueue::destroy_current();
-    MUST(FileSystem::remove(m_directory, FileSystem::RecursionMode::Allowed));
+
+    // NB: A helper process that is still exiting can remove its own files from the directory while it is being removed,
+    //     and a file that is gone by the time it is reached is no error. Remove what is left until nothing is.
+    for (size_t attempt = 1;; ++attempt) {
+        auto result = FileSystem::remove(m_directory, FileSystem::RecursionMode::Allowed);
+        if (!result.is_error() || !FileSystem::exists(m_directory))
+            break;
+        if (attempt == 10 || result.error().code() != ENOENT)
+            MUST(move(result));
+    }
     alarm(0);
 }
 

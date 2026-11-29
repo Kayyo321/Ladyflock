@@ -196,6 +196,72 @@ TEST_CASE(a_release_counts_once_it_was_published_before_the_given_time)
     EXPECT_EQ(newest_before(2026, 11, 15), "2026.46.10"sv);
 }
 
+// Ladyflock's own releases.json, before it has package repositories: every format is a download from the release.
+static constexpr auto LADYFLOCK_RELEASES = R"~~~({
+  "format": 1,
+  "releases": [
+    {
+      "version": "0.2.0",
+      "published": "2026-12-20T12:00:00Z",
+      "downloads": [
+        { "platform": "source", "name": "ladyflock-0.2.0-source.tar.xz" },
+        { "platform": "macOS", "architecture": "arm64", "name": "ladyflock-0.2.0-macOS-arm64.dmg" },
+        { "platform": "Linux", "architecture": "amd64", "name": "ladyflock_0.2.0-1~ubuntu24.04_amd64.deb" },
+        { "platform": "Linux", "architecture": "x86_64", "name": "ladyflock-0.2.0-1.fc44.x86_64.rpm" },
+        { "platform": "Linux", "architecture": "x86_64", "name": "ladyflock-0.2.0-Linux-x86_64.AppImage" },
+        { "platform": "Windows", "architecture": "x86_64", "name": "ladyflock-0.2.0-Windows-x86_64-setup.exe" }
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "published": "2026-11-30T12:00:00Z",
+      "downloads": [
+        { "platform": "Linux", "architecture": "arm64", "name": "ladyflock_0.1.0-1~ubuntu24.04_arm64.deb" },
+        { "platform": "Windows", "architecture": "x86_64", "name": "ladyflock-0.1.0-Windows-x86_64-setup.exe" }
+      ]
+    }
+  ]
+})~~~"sv;
+
+TEST_CASE(packages_without_a_repository_take_the_download_from_the_release)
+{
+    auto newest = [](SystemDescription const& system) { return MUST(WebView::newest_release_for_system(LADYFLOCK_RELEASES, system)); };
+    auto by_system_updater = [](SystemDescription const& system, StringView version) {
+        return MUST(WebView::system_updater_installs_release(LADYFLOCK_RELEASES, system, version));
+    };
+
+    auto deb = linux_system(InstallMethod::DEB, Architecture::X86_64, "debian"sv, "13"sv);
+    EXPECT_EQ(newest(deb), "0.2.0"sv);
+    EXPECT(!by_system_updater(deb, "0.2.0"sv));
+    EXPECT_EQ(newest(linux_system(InstallMethod::DEB, Architecture::AArch64, "ubuntu"sv, "24.04"sv)), "0.1.0"sv);
+
+    auto rpm = linux_system(InstallMethod::RPM, Architecture::X86_64, "fedora"sv, "44"sv);
+    EXPECT_EQ(newest(rpm), "0.2.0"sv);
+    EXPECT(!by_system_updater(rpm, "0.2.0"sv));
+    EXPECT(!newest(linux_system(InstallMethod::RPM, Architecture::AArch64, "fedora"sv, "44"sv)).has_value());
+
+    // A repository that lists the system still delivers the release, and its download does not change that.
+    auto ubuntu = linux_system(InstallMethod::DEB, Architecture::X86_64, "ubuntu"sv, "26.04"sv);
+    EXPECT(MUST(WebView::system_updater_installs_release(RELEASES, ubuntu, "2026.46.10"sv)));
+    EXPECT(!MUST(WebView::system_updater_installs_release(RELEASES, ubuntu, "2026.47.0"sv)));
+}
+
+TEST_CASE(the_windows_installer_takes_the_newest_setup_of_its_architecture)
+{
+    EXPECT(WebView::parse_package_format("INNOSETUP\n"sv) == InstallMethod::WindowsSetup);
+
+    SystemDescription system { .install_method = InstallMethod::WindowsSetup, .architecture = Architecture::X86_64, .os_release = {}, .macos_version = {} };
+    EXPECT_EQ(MUST(WebView::newest_release_for_system(LADYFLOCK_RELEASES, system)), "0.2.0"sv);
+    EXPECT(!MUST(WebView::system_updater_installs_release(LADYFLOCK_RELEASES, system, "0.2.0"sv)));
+
+    system.architecture = Architecture::AArch64;
+    EXPECT(!MUST(WebView::newest_release_for_system(LADYFLOCK_RELEASES, system)).has_value());
+
+    // The other releases.json has no Windows downloads at all.
+    system.architecture = Architecture::X86_64;
+    EXPECT(!MUST(WebView::newest_release_for_system(RELEASES, system)).has_value());
+}
+
 TEST_CASE(a_feed_without_releases_is_an_error)
 {
     SystemDescription system;
@@ -220,7 +286,7 @@ TEST_CASE(a_check_is_due_once_the_interval_has_passed)
 
 TEST_CASE(the_release_page_is_the_tag_on_github)
 {
-    EXPECT_EQ(WebView::release_page_url("2026.46.2"sv), "https://github.com/Kayyo321/Ladyflock/releases/tag/2026.46.2"sv);
+    EXPECT_EQ(WebView::release_page_url("2026.46.2"sv), "https://github.com/Kayyo321/Ladyflock/releases/tag/v2026.46.2"sv);
 }
 
 TEST_CASE(update_feed_rejects_empty_and_upstream_ladybird_hosts)
