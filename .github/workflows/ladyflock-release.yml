@@ -582,6 +582,8 @@ jobs:
 
     permissions:
       contents: write
+      # To start the workflow that deploys the feed to GitHub Pages.
+      actions: write
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -639,4 +641,12 @@ jobs:
           fi
           git commit -q -m "Add Ladyflock ${{ steps.release.outputs.version }} to the update feed"
           git push -q origin gh-pages
-          echo "Published ${FEED_URL}"
+
+      # A push made with the workflow token doesn't start a Pages build, so the feed is deployed by a workflow of its
+      # own, which checks that the feed's address serves it.
+      - name: Deploy the feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run ladyflock-feed.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
+          echo "Started the deploy of ${FEED_URL}"
