@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "releases": [
+    {
+      "version": "0.1.0",
+      "published": "2026-11-29T15:42:50Z",
+      "downloads": [
+        {
+          "platform": "Linux",
+          "name": "ladyflock-0.1.0-1.fc44.x86_64.rpm",
+          "architecture": "x86_64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-1.fc44.x86_64.rpm",
+          "size": 82358369,
+          "sha256": "66d36ecc21a0d8b9bc64940b1f343dc144a1fb2882b31adb9cf01ee2211eabc6"
+        },
+        {
+          "platform": "Linux",
+          "name": "ladyflock-0.1.0-Linux-aarch64.AppImage",
+          "architecture": "aarch64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-Linux-aarch64.AppImage",
+          "size": 155478536,
+          "sha256": "c7cdf59e56538e7bd7b2c981ed93197cb072ab7036afb49ad4d7ef283f9a16bc"
+        },
+        {
+          "platform": "Linux",
+          "name": "ladyflock-0.1.0-Linux-x86_64.AppImage",
+          "architecture": "x86_64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-Linux-x86_64.AppImage",
+          "size": 166529528,
+          "sha256": "dbad4cb3e77274b8e41379aaa73f5e638165231c6878b9a031a10f4829a942d7"
+        },
+        {
+          "platform": "macOS",
+          "name": "ladyflock-0.1.0-macOS-arm64.dmg",
+          "architecture": "arm64",
+          "minimum_macos_version": "14.4",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-macOS-arm64.dmg",
+          "size": 103053238,
+          "sha256": "bab90262cebb7b941fa9ace2c6ce2a634eaf17c70ad30f784c131c43dfa24e26"
+        },
+        {
+          "platform": "source",
+          "name": "ladyflock-0.1.0-source.tar.xz",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-source.tar.xz",
+          "size": 58971760,
+          "sha256": "dc593f2ea64be81378ff138922430924586e8cec009b0a7e3891da7a0d41ede1"
+        },
+        {
+          "platform": "Windows",
+          "name": "ladyflock-0.1.0-Windows-x86_64-setup.exe",
+          "architecture": "x86_64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock-0.1.0-Windows-x86_64-setup.exe",
+          "size": 64183118,
+          "sha256": "4b7ae9751376824cb9a4248c1f821bdcddaf88a1fb5373c1b3c5de5e05e2909d"
+        },
+        {
+          "platform": "Linux",
+          "name": "ladyflock_0.1.0-1.ubuntu24.04_amd64.deb",
+          "architecture": "amd64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock_0.1.0-1.ubuntu24.04_amd64.deb",
+          "size": 94974612,
+          "sha256": "c6842047639f4edaa6d9e878f083bd9c653bfaf05bd007ea001312051fa4f5be"
+        },
+        {
+          "platform": "Linux",
+          "name": "ladyflock_0.1.0-1.ubuntu24.04_arm64.deb",
+          "architecture": "arm64",
+          "url": "https://github.com/Kayyo321/Ladyflock/releases/download/v0.1.0/ladyflock_0.1.0-1.ubuntu24.04_arm64.deb",
+          "size": 82925056,
+          "sha256": "4195e0a932b9ec3c12402ee3eb05ff36833915a95531903f4c973aca48188435"
+        }
+      ],
+      "notes": "https://github.com/Kayyo321/Ladyflock/releases/tag/v0.1.0"
+    }
+  ]
+}
