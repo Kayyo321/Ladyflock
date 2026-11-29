@@ -1,0 +1,68 @@
+name: Ladyflock Update Feed
+
+# Puts the update feed that the gh-pages branch holds on GitHub Pages, at the address that Ladyflock checks for
+# updates. The release workflow adds each published release to that branch with the workflow token, and a push made
+# with that token never starts a Pages build, so the release workflow starts this workflow instead. It runs on the
+# default branch, which the github-pages environment allows, and it can also be run by hand from the Actions tab.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ladyflock-feed-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  Deploy:
+    if: github.repository == 'Kayyo321/Ladyflock'
+    name: Deploy the update feed
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    env:
+      FEED_URL: 'https://kayyo321.github.io/Ladyflock/releases.json'
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: gh-pages
+          path: feed
+
+      - name: Check the feed
+        run: |
+          python3 -I - feed/releases.json <<'EOF'
+          import json, sys
+          feed = json.load(open(sys.argv[1]))
+          if feed.get("format") != 1 or not feed.get("releases"):
+              sys.exit("The feed on gh-pages lists no releases")
+          print("The feed lists", ", ".join(release["version"] for release in feed["releases"]))
+          EOF
+
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: feed
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v5.0.1
+
+      # The browser trusts only what it can fetch, so the feed counts as published once its address serves this feed.
+      - name: Check the published feed
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsSL -H 'Cache-Control: no-cache' "${FEED_URL}?run=${GITHUB_RUN_ID}-${attempt}" -o live.json \
+              && python3 -I -c 'import json, sys; sys.exit(json.load(open("live.json")) != json.load(open("feed/releases.json")))'; then
+              echo "${FEED_URL} serves the feed."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::${FEED_URL} still doesn't serve the feed that was deployed"
+          exit 1

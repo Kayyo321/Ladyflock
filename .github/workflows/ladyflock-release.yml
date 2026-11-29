@@ -505,8 +505,10 @@ jobs:
         env:
           CC: clang
           CXX: clang++
+        # The compiler caches are shared by runners with different processors, so the build targets a common one
+        # rather than the runner's own, whose instructions another runner may not have.
         run: |
-          cmake --preset Release -B Build -DLADYBIRD_ENABLE_UPDATE_CHECK=ON -DLAGOM_LINK_POOL_SIZE=1 \
+          cmake --preset Release -B Build -DLADYBIRD_ENABLE_UPDATE_CHECK=ON -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLAGOM_LINK_POOL_SIZE=1 \
             -DPython3_EXECUTABLE="${pythonLocation}/bin/python" -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 
       - name: Build TestLibWebView
@@ -555,6 +557,12 @@ jobs:
       - name: Write the checksums
         working-directory: assets
         run: |
+          # GitHub stores a release file whose name has a tilde, such as a Debian package's, with a dot in its place,
+          # so the files are named that way first, for the checksums to name the files as the release does.
+          shopt -s nullglob
+          for file in *~*; do
+            mv -- "$file" "${file//\~/.}"
+          done
           ls -l
           sha256sum -- * | sort -k 2 > ../SHA256SUMS
           mv ../SHA256SUMS .
@@ -582,6 +590,8 @@ jobs:
 
     permissions:
       contents: write
+      # To start the workflow that deploys the feed to GitHub Pages.
+      actions: write
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -639,4 +649,12 @@ jobs:
           fi
           git commit -q -m "Add Ladyflock ${{ steps.release.outputs.version }} to the update feed"
           git push -q origin gh-pages
-          echo "Published ${FEED_URL}"
+
+      # A push made with the workflow token doesn't start a Pages build, so the feed is deployed by a workflow of its
+      # own, which checks that the feed's address serves it.
+      - name: Deploy the feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run ladyflock-feed.yml --repo "$GITHUB_REPOSITORY" --ref "${{ github.event.repository.default_branch }}"
+          echo "Started the deploy of ${FEED_URL}"
