@@ -555,6 +555,12 @@ jobs:
       - name: Write the checksums
         working-directory: assets
         run: |
+          # GitHub stores a release file whose name has a tilde, such as a Debian package's, with a dot in its place,
+          # so the files are named that way first, for the checksums to name the files as the release does.
+          shopt -s nullglob
+          for file in *~*; do
+            mv -- "$file" "${file//\~/.}"
+          done
           ls -l
           sha256sum -- * | sort -k 2 > ../SHA256SUMS
           mv ../SHA256SUMS .

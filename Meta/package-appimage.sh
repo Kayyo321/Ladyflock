@@ -88,5 +88,9 @@ if [ -n "$update_information" ]; then
     appimagetool_args+=(-u "$update_information")
 fi
 
-ARCH="$architecture" "$work_directory/appimagetool" "${appimagetool_args[@]}" \
-    "$appdir" "$output_directory/$name"
+# appimagetool writes the zsync file to the directory that it runs in, so it runs in the output directory.
+(cd "$output_directory" && ARCH="$architecture" "$work_directory/appimagetool" "${appimagetool_args[@]}" "$appdir" "$name")
+if [ -n "$update_information" ] && [ ! -f "$output_directory/$name.zsync" ]; then
+    echo "appimagetool made no $name.zsync, which updates the AppImage" >&2
+    exit 1
+fi
