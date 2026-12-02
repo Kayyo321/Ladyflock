@@ -97,4 +97,19 @@ set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /opt /usr/lib/debug /usr/lib/d
     /usr/share/dbus-1 /usr/share/dbus-1/services /usr/share/icons /usr/share/icons/hicolor
     /usr/share/icons/hicolor/scalable /usr/share/icons/hicolor/scalable/apps /usr/share/metainfo)
 
+if (APPLE AND ENABLE_GUI_TARGETS)
+    # Installing strips the app's executables and rewrites their library paths, which breaks the signatures the build
+    # gave them, and macOS then calls the app damaged. Seal it again once every other install rule has run, so that
+    # both a plain install and every CPack package get a working app. This is declared after the UI directory, so it
+    # runs after its rules.
+    install(CODE "
+    execute_process(
+        COMMAND \"${ladybird_SOURCE_DIR}/Meta/ladyflock-release/sign-macos-app.sh\"
+            \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/bundle/Ladyflock.app\"
+            \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/entitlements\"
+        COMMAND_ERROR_IS_FATAL ANY)
+  "
+        COMPONENT ladybird_Runtime)
+endif()
+
 include(CPack)

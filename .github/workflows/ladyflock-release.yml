@@ -441,6 +441,102 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Every installer is installed on a fresh system before it can be released, the way a user would install it.
+  Install:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
+    name: Install on ${{ matrix.system }}, ${{ matrix.arch }}
+    needs: [Source, Build]
+    runs-on: ${{ matrix.runner }}
+    container: ${{ fromJSON(matrix.container) }}
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.Source.outputs.builds) }}
+
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: packages-${{ matrix.os_name }}-${{ matrix.system == 'Fedora 44' && 'fedora-' || '' }}${{ matrix.arch }}
+          path: packages
+
+      - name: Install the Debian package and the AppImage
+        if: ${{ matrix.packages == 'DEB' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file \
+            "./$(ls packages/ladyflock_*.deb)"
+          dpkg -s ladyflock | grep -E '^(Status|Version):'
+          ladyflock --headless --version
+          appimage=$(ls packages/*.AppImage)
+          file "$appimage"
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
+          "$RUNNER_TEMP/squashfs-root/AppRun" --headless --version
+          apt-get remove -y ladyflock
+
+      - name: Install the RPM package
+        if: ${{ matrix.packages == 'RPM' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=$(ls packages/ladyflock-*.rpm | grep -v -- -debuginfo-)
+          rpm -K --nosignature "$package"
+          dnf install -y "./$package"
+          ladyflock --headless --version
+          dnf remove -y ladyflock
+
+      # Ladyflock is not signed with an Apple Developer ID, so macOS asks before opening it the first time. It must
+      # still be sealed correctly, or macOS calls it damaged and won't open it at all.
+      - name: Install from the disk image and the archive
+        if: ${{ matrix.os_name == 'macOS' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount_point=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" packages/*.dmg
+          ditto "$mount_point/Ladyflock.app" "$RUNNER_TEMP/Applications/Ladyflock.app"
+          hdiutil detach "$mount_point"
+          archive=$(ls packages/ladyflock-*-macOS-*.tar.xz | grep -v -- -symbols-)
+          mkdir -p "$RUNNER_TEMP/archive"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/archive"
+          for app in "$RUNNER_TEMP/Applications/Ladyflock.app" "$RUNNER_TEMP"/archive/*/bundle/Ladyflock.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Signature|CodeDirectory)'
+            "$app/Contents/MacOS/Ladyflock" --headless --version
+          done
+          # Expected to say "rejected" for an app without a Developer ID, and never that it is damaged.
+          spctl --assess --type execute --verbose=4 "$RUNNER_TEMP/Applications/Ladyflock.app" 2>&1 || true
+
+      - name: Install and uninstall on Windows
+        if: ${{ matrix.windows }}
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem packages -Filter '*-setup.exe' | Select-Object -First 1
+          $install = Start-Process -FilePath $setup.FullName -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\install.log"
+          Get-Content "$env:RUNNER_TEMP\install.log" -Tail 20
+          if ($install.ExitCode -ne 0) { throw "The installer exited with $($install.ExitCode)" }
+          $browser = Get-ChildItem "$env:ProgramFiles\Ladyflock", "${env:ProgramFiles(x86)}\Ladyflock", `
+            "$env:LOCALAPPDATA\Programs\Ladyflock" -Recurse -Filter 'Ladyflock.exe' -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+          if (-not $browser) { throw "The installer put no Ladyflock.exe in place" }
+          Write-Output "Installed $($browser.FullName)"
+          $uninstaller = Get-ChildItem (Split-Path $browser.FullName) -Filter 'unins*.exe' -Recurse |
+            Select-Object -First 1
+          if (-not $uninstaller) {
+            $uninstaller = Get-ChildItem (Split-Path (Split-Path $browser.FullName)) -Filter 'unins*.exe' |
+              Select-Object -First 1
+          }
+          if (-not $uninstaller) { throw "The installer put no uninstaller in place" }
+          $uninstall = Start-Process -FilePath $uninstaller.FullName -Wait -PassThru `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($uninstall.ExitCode -ne 0) { throw "The uninstaller exited with $($uninstall.ExitCode)" }
+
   # The update check is tested on its own, since a Distribution build only builds the tests that run the browser.
   Test:
     if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
@@ -539,7 +635,7 @@ jobs:
   Release:
     if: github.repository == 'Kayyo321/Ladyflock' && github.event_name == 'workflow_dispatch' && inputs.draft_release
     name: Draft release
-    needs: [Source, Build, Test]
+    needs: [Source, Build, Install, Test]
     runs-on: ubuntu-24.04
 
     permissions:
@@ -576,10 +672,11 @@ jobs:
         run: |
           sed -e "s/@VERSION@/${VERSION}/g" -e "s/@COMMIT@/${COMMIT}/g" Meta/ladyflock-release/release-notes.md > notes.md
           # A draft has no tag until it is published, so nothing about it is public yet.
-          gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
-            --title "Ladyflock ${VERSION}" --notes-file notes.md assets/*
-          gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" --json url,assets \
-            --jq '"Draft: " + .url, (.assets[] | "  " + .name)'
+          # Print the address that this run's draft has, since an older draft of the same version can have the same tag.
+          url=$(gh release create "v${VERSION}" --repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" \
+            --title "Ladyflock ${VERSION}" --notes-file notes.md assets/*)
+          echo "Draft: ${url}"
+          ls -1 assets
 
   Feed:
     if: github.repository == 'Kayyo321/Ladyflock' && github.event_name == 'release' && !github.event.release.draft
