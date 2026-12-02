@@ -563,6 +563,8 @@ jobs:
             "./$(ls packages/ladyflock_*.deb)"
           dpkg -s ladyflock | grep -E '^(Status|Version):'
           ladyflock --headless --version
+          # An AppImage takes libgpg-error from the system, as every desktop has it, but a bare container lacks it.
+          apt-get install -y --no-install-recommends libgpg-error0
           appimage=$(ls packages/*.AppImage)
           chmod +x "$appimage"
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
