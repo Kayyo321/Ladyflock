@@ -54,7 +54,10 @@ for helper in "$contents/MacOS/"*; do
             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
             '<plist version="1.0"><dict/></plist>' >"$entitlements"
     fi
-    plutil -replace com.apple.security.cs.disable-library-validation -bool YES "$entitlements"
+    # PlistBuddy, since plutil would read the dots in the key as a path.
+    /usr/libexec/PlistBuddy -c "Delete :com.apple.security.cs.disable-library-validation" "$entitlements" \
+        >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$entitlements"
 
     codesign --force --sign - --entitlements "$entitlements" --options runtime "$helper"
 done
