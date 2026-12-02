@@ -537,6 +537,38 @@ jobs:
             -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           if ($uninstall.ExitCode -ne 0) { throw "The uninstaller exited with $($uninstall.ExitCode)" }
 
+  # The Debian packages are built on Ubuntu 24.04 and meant for Debian too, so they are installed on Debian 13 as well.
+  Install-Debian:
+    if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
+    name: Install on Debian 13, x86_64
+    needs: [Source, Build]
+    runs-on: ubuntu-24.04
+    container:
+      image: docker.io/library/debian:trixie
+    timeout-minutes: 30
+
+    steps:
+      - name: Download the packages
+        uses: actions/download-artifact@v8
+        with:
+          name: packages-Linux-x86_64
+          path: packages
+
+      - name: Install the Debian package and the AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends file \
+            "./$(ls packages/ladyflock_*.deb)"
+          dpkg -s ladyflock | grep -E '^(Status|Version):'
+          ladyflock --headless --version
+          appimage=$(ls packages/*.AppImage)
+          chmod +x "$appimage"
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null)
+          "$RUNNER_TEMP/squashfs-root/AppRun" --headless --version
+          apt-get remove -y ladyflock
+
   # The update check is tested on its own, since a Distribution build only builds the tests that run the browser.
   Test:
     if: github.repository == 'Kayyo321/Ladyflock' && github.event_name != 'release'
@@ -635,7 +667,7 @@ jobs:
   Release:
     if: github.repository == 'Kayyo321/Ladyflock' && github.event_name == 'workflow_dispatch' && inputs.draft_release
     name: Draft release
-    needs: [Source, Build, Install, Test]
+    needs: [Source, Build, Install, Install-Debian, Test]
     runs-on: ubuntu-24.04
 
     permissions:
