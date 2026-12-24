@@ -45,7 +45,7 @@ jobs:
           print("The feed lists", ", ".join(release["version"] for release in feed["releases"]))
           EOF
 
-      - uses: actions/upload-pages-artifact@v5.0.0
+      - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: feed
 
